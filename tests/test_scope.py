@@ -92,3 +92,20 @@ def test_apply_keep_restores_excluded_untranslated_segments(tmp_path):
     st = {it.text_index: (it.translation_status, it.translated_text)
           for it in cache_io.iter_items(cache_io.load_cache(str(p))) if it.extra["item_id"] == "rev"}
     assert [s for s, _ in st.values()] == [7, 0]                          # the one with text stays excluded
+
+
+def test_own_excerpt_before_title_page_is_kept_other_books_preview_is_not():
+    ch = ["What about the ship? he thought at her, fearing the answer, knowing it.",
+          "She hesitated before responding. The black ocean seemed to swell around him.",
+          "“You know,” she said, still not wanting to face it herself. “You saw.”",
+          "The memory accosted him then; he had seen a vast wall of fire sweeping over the ship."]
+    book = [("tease", ["What about the ship? Jaza thought at Modan. What about Titan?",   # reworded opener
+                       "She hesitated. The black ocean seemed to swell and roll around him.",
+                       ch[2], ch[3]]),
+            ("title", ["The Long Road"]), ("ch_1", ["Chapter One"] + ch),
+            ("bm_9", ["Turn the page for a preview of the next book in the series, coming soon.",
+                      "The colony ship drifted through the dark for nine hundred long years."])]
+    rows = {r["id"]: (r["keep"], r["why"]) for r in scope.plan(_book(book))}
+    assert rows["tease"] == (True, "own excerpt")
+    assert rows["bm_9"][0] is False
+    assert scope.plan(_book(book), drop={"tease"})[0]["keep"] is False

@@ -15,7 +15,10 @@ title is kept and the all-italic lines after it (the epigraph) are excluded. Bot
 they hold the chapter titles, and translating one but not the other leaves the reader an
 English contents page (`cache fill-dupes` copies the titles across). A long prose file after
 the last kept story file is kept as a continuation (an interlude body whose first line is a
-dateline such as "NORTH WATCH CAMP, DAY 47" is still story). `--keep ID` on an applied book
+dateline such as "NORTH WATCH CAMP, DAY 47" is still story). A file that is mostly the book's
+own text (the hook excerpt publishers put before the title page) is kept as "own excerpt": its
+paragraphs reappear in a story file, so leaving it English shows the reader a page of English
+right after the cover. `--keep ID` on an applied book
 puts that file's excluded, untranslated segments back to pending.
 
 Only for English (Latin-script) sources with file structure: a single txt, or a book whose
@@ -45,6 +48,7 @@ _DEDICATION = re.compile(r"^for\s", re.I)   # "For my mother." — but "For a lo
 _EPIGRAPH = re.compile(r"^<i>.*</i>$", re.S)
 _LETTER = re.compile(r"[^\W\d_]")
 _LATIN = re.compile(r"[A-Za-z\u00c0-\u024f]")
+EXCERPT_PREFIX = 40        # letters/digits of a paragraph's start that must reappear in the story
 CONTINUATION_WORDS = 200   # a prose file this long after a story file is story too; a "For …" file
                            # this long is prose, not a dedication
 
@@ -101,6 +105,23 @@ def _story_before(rows):
     return None
 
 
+def _key(text: str) -> str:
+    return re.sub(r"[\W_]+", "", _TAGS.sub("", text or "")).lower()
+
+
+def _own_excerpts(rows, drop):
+    """Mark dropped "not a chapter" files whose paragraphs mostly reappear in kept story files:
+    the book's own excerpt (a teaser of chapter one before the title page), not another book's."""
+    story = "\n".join(_key(it.source_text) for r in rows if r["keep"] and r["why"] != "table of contents"
+                      for it in r["items"])
+    for r in rows:
+        if r["keep"] or r["why"] != "not a chapter" or r["id"] in drop:
+            continue
+        keys = [k[:EXCERPT_PREFIX] for k in (_key(it.source_text) for it in r["items"]) if len(k) >= EXCERPT_PREFIX]
+        if len(keys) >= 2 and 2 * sum(k in story for k in keys) >= len(keys):
+            r["keep"], r["why"] = True, "own excerpt"
+
+
 def plan(project, keep=(), drop=()):
     rows = []
     for key, items in chapters(project):  # one entry per book file, reading order
@@ -121,6 +142,7 @@ def plan(project, keep=(), drop=()):
         rows.append({"id": key, "keep": ok, "why": why, "segments": len(items),
                      "words": sum(len((it.source_text or "").split()) for it in items),
                      "first": _first(items)[:50], "items": items})
+    _own_excerpts(rows, drop)
     return rows
 
 
