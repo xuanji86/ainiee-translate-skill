@@ -222,6 +222,7 @@ review/
 `score` 里「报了但人工没改」的段要抽读——试点书里这一类多数是人工漏掉的真问题，人工基准本身有缺口。
 
 - 备份轮转：`cache.json.bak.*` 默认只留 10 个，人工校对开始前**手动**复制一份 `cache.json.pre_review`（非 `.bak.` 后缀不会被清）。
+- Claude Code 下整套流程用 `adversarial_workflow.js` 编排（主控只收一次结果）；各环节的子代理都用 `subagent_type: "ainiee-translate:worker"`，`model` 显式传。
 - 组大小 140 段左右；同时 5 个 Opus 顺畅，**滚动派发**（完成一个补一个），别按波次等齐。Reviewer ~125k、Blind ~75k token 一组；Challenger 全审 ~100k，`--tier` 后约 1/3。
 - 清单里的病例会泄露答案：项目病例放 `EXAMPLES.md`（config `leak_files`），基准打分看「剔除泄露段」那行。
 - C/D 过目表按 severity 排序，severity 1 默认不改；用户否掉的自动应用项，用 `pick` 的反向（把 `offending`/`proposed` 对调写一条 finding）或直接手写 apply 文件回退，并 `review log --stage revert`。

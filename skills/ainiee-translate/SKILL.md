@@ -337,6 +337,8 @@ v1.4.1 及更早版本的 epub 解析用 `soup.get_text(strip=True)` 抽文本�
 **省 token 的派发方式**：agent 的开销主要是「轮次 × 上下文」——每多一次工具调用就把整段上下文再发一遍。所以让 agent **只读 bundle 一次、只写一次**，校验交给主控；
 agent 的最终消息只回段数、新词数和 ≤5 条拿不准的。并行 agent 的 prompt 把共用部分放最前、逐字相同，便于命中 prompt 缓存。
 
+**派子代理一律用 `subagent_type: "ainiee-translate:worker"`**（插件自带，只开 Read/Write/Bash），`model` 按环节显式传。通用的 general-purpose 每个先背约 72k token 的工具定义和清单，NF6 实测这一项占子代理花费四成；worker 首轮约 8k。插件更新后要新开会话才认得它。Codex 下无此类型，照常 `spawn_agent`。
+
 **唯一铁律：subagent 绝不写 `cache.json`**。subagent 只产出 `trans_N.jsonl` + `newterms_N.txt`，**主控 validate 后一次 `batch write`**。
 各 agent 共享 `STYLE_GUIDE.md`（用 `references/style_guide_template.md` 生成，要点从已确认的样章反推）+ 可选 `BOOK_BIBLE.md`
 （`references/book_bible_template.md`：译前抽出人物性别/实衔/亲属/舰级等事实，防止跨章一致的事实性错译）+ 本组瘦身词汇表 + `translation_rules.md`。
@@ -450,6 +452,7 @@ Consistency auditor；主控只跑机械闸门：`review pre`（`offending` 恰�
 **开工前**：全书性的译法政策（种族名音译与否、集体智慧体代词、军衔体系、外语短句）按 `references/book_bible_template.md` §5
 一次问清并落进机械规则——审完再定就是全书返工。**省 token**：`review rules` 给每组切词汇表/裁定；`review segs --mode slim`
 只让有盲读佐证的 C 类免 Challenger（A/B 过关即写回，必审）；Reviewer 直接写 JSONL、跑 `review check` 自检；派发滚动进行，完成一个补一个；前几组后 `review stats` 复核否决率。
+**Claude Code 下用 Workflow 编排审校主流程**：prompt 写好后调用 Workflow 跑 `references/adversarial_workflow.js`（盲读+对读 → Reviewer → 闸门 → Challenger 逐组流水，最后 Consistency），主控只收一次结果。主控逐个派 agent 时每次回报都要重读整段主会话（NF6 实测 91 次回报约 $13，审到一半还触发了上下文压缩）。Codex 下照常逐个派。
 
 ```bash
 <PFX> -m ainiee_translate.batch split "$WORK/work/cache.json" --stage review --range 438-719 --target 140 --prefix g --out-dir "$WORK/work/review/groups" --context 3

@@ -134,6 +134,9 @@ prompt 就这么短：不给规则切片、语境段和背景说明，格式细�
 
 ## 主控派发要点
 
+- **首选 Workflow**：Claude Code 下用 `references/adversarial_workflow.js` 编排下面整套流程，主控不用逐个接回报。
+- **整波同时发前先发 1 个**：手工用 Agent 工具派时，同一条消息里同时发出的 agent 都命中不了前缀缓存；先派 1 个，它开始干活后再发其余的。
+- **派发类型**：盲读、对读、Reviewer、Challenger、Consistency、Codex 意见复核都用 `subagent_type: "ainiee-translate:worker"`，`model` 显式传（Opus）。
 - **滚动派发，不分批**：同时保持 5 个左右 Opus 在跑，**完成一个补一个**；某组 Reviewer 一落地就对它 `review pre` + `review segs --mode slim`
   并派该组 Challenger，不等同波其他组。试点书实测按波次分批时约 25% 的时间在等最慢的那个。Consistency 在全部 Reviewer 落地后发。
   前 3–5 组落地后跑 `review stats` 看各格否决率。

@@ -105,6 +105,8 @@ done
 
 ### 4. 并发派发 subagent（同一条消息里发多个 Agent 调用；一波 ~5–8 个）
 
+Agent 调用带 `subagent_type: "ainiee-translate:worker"` 和 `model`。整波同时发时先发 1 个，等它开始干活再发其余的，后面的才能命中前缀缓存。
+
 每个 agent 的 prompt 自包含（模板见下）。关键点：
 - 先读：`STYLE_GUIDE.md`、`BOOK_BIBLE.md`（若有）、`AUTHOR_STYLE.md`（若有；用 bundle 时已并入）、`par/g_N.json`（本组词汇表）、`user_prompt.md`、`<SKILL>/references/translation_rules.md`、`par/grp_N_ctx.json`。
 - 读 `par/grp_N_src.json`，逐段翻译，**1:1**（`text_index` 不变、不合并/拆分/漏译）。

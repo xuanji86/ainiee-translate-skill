@@ -15,6 +15,7 @@ export const meta = {
 
 const { proj, pfx, groups, model } = args
 const par = `${proj}/work/par`
+const W = 'ainiee-translate:worker'   // 只开 Read/Write/Bash 的插件子代理：首轮提示约 8k，general-purpose 约 72k
 const TRANS = {
   type: 'object',
   properties: { group: { type: 'string' }, segments: { type: 'number' }, newterms: { type: 'number' },
@@ -39,17 +40,19 @@ const checkPrompt = g =>
   `返回 StructuredOutput：group="${g}"、ok（退出码 0）、hard（hard 里每项的 kind，segment 类附段号）。`
 
 phase('Translate')
+// 先让一个同模型 worker 把共用前缀写进 prompt 缓存；整波同时发出的话一个也命中不了。
+await agent('只回复 ok。', { label: 'warm-cache', phase: 'Translate', model, agentType: W, effort: 'low' })
 const results = await pipeline(
   groups,
-  g => agent(translatePrompt(g), { label: `translate:${g}`, phase: 'Translate', schema: TRANS, model }),
+  g => agent(translatePrompt(g), { label: `translate:${g}`, phase: 'Translate', schema: TRANS, model, agentType: W }),
   async (r, g) => {
-    const v = await agent(checkPrompt(g), { label: `validate:${g}`, phase: 'Validate', schema: CHECK, model: 'haiku' })
+    const v = await agent(checkPrompt(g), { label: `validate:${g}`, phase: 'Validate', schema: CHECK, model: 'haiku', agentType: W })
     if (v && v.ok) return { ...r, ok: true }
     log(`${g} failed validate: ${v ? (v.hard || []).join(', ') : 'no result'} — re-dispatching once`)
     const r2 = await agent(translatePrompt(g, `上一轮 validate 未通过：${v ? JSON.stringify(v.hard) : '无结果'}。` +
       `只修这些段：读 bundle 与已写的 trans_${g}.jsonl，整文件重写一次。`),
-      { label: `retry:${g}`, phase: 'Retry', schema: TRANS, model })
-    const v2 = await agent(checkPrompt(g), { label: `revalidate:${g}`, phase: 'Retry', schema: CHECK, model: 'haiku' })
+      { label: `retry:${g}`, phase: 'Retry', schema: TRANS, model, agentType: W })
+    const v2 = await agent(checkPrompt(g), { label: `revalidate:${g}`, phase: 'Retry', schema: CHECK, model: 'haiku', agentType: W })
     return { ...r2, ok: !!(v2 && v2.ok) }
   },
 )
