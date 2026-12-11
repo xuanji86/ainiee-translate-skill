@@ -14,6 +14,7 @@ export const meta = {
 
 const { proj, pfx, groups, reviewers, editor, editorBatch } = args
 const dir = `${proj}/work/dual`
+const W = 'ainiee-translate:worker'   // 只开 Read/Write/Bash 的插件子代理
 const DONE = { type: 'object', properties: { count: { type: 'number' }, sev2: { type: 'number' } }, required: ['count'] }
 const reviewPrompt = (g, who) =>
   `你是出版级英译中审校。读 ${dir}/bundle_${g}.md（只读这一个文件），照「交付」一节审稿，` +
@@ -21,14 +22,14 @@ const reviewPrompt = (g, who) =>
 
 phase('Review')
 await parallel(groups.flatMap(g => reviewers.map(who => () =>
-  agent(reviewPrompt(g, who), { label: `review:${who}:${g}`, phase: 'Review', schema: DONE, model: who }))))
+  agent(reviewPrompt(g, who), { label: `review:${who}:${g}`, phase: 'Review', schema: DONE, model: who, agentType: W }))))
 
 phase('Merge')
 const files = groups.flatMap(g => reviewers.map(who => `${dir}/${who}_${g}.jsonl`))
 const merged = await agent(
   `只跑这一条命令，原样返回它最后一行的 JSON：\n` +
   `${pfx} -m ainiee_translate.review dual-merge ${proj}/work/cache.json ${files.join(' ')} --out ${dir}/fix_input.json`,
-  { label: 'dual-merge', phase: 'Merge', model: 'haiku' })
+  { label: 'dual-merge', phase: 'Merge', model: 'haiku', agentType: W })
 log(`merged: ${merged}`)
 
 phase('Edit')
@@ -41,5 +42,5 @@ const editPrompt = k =>
   `{"text_index": N, "patches": [["原句片段","新片段"], …], "reason": "一句话"}（片段须在 current 里恰好出现一次）；` +
   `驳回的写 ${dir}/rejected_${k}.jsonl：{"i":N,"by":"…","issue":"…","reason":"…"}。返回 StructuredOutput：changed、rejected。`
 const edits = await parallel([...Array(n).keys()].map(k => () =>
-  agent(editPrompt(k), { label: `edit:${k}`, phase: 'Edit', schema: EDIT, model: editor })))
+  agent(editPrompt(k), { label: `edit:${k}`, phase: 'Edit', schema: EDIT, model: editor, agentType: W })))
 return { patch_files: [...Array(n).keys()].map(k => `${dir}/patches_${k}.jsonl`), edits }
