@@ -5,7 +5,7 @@
 **Agent 原生的长篇翻译管线** —— 让编码 agent 本身当翻译引擎，端到端译完一本书。
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.21.1-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
+[![Version](https://img.shields.io/badge/version-1.22.0-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
 [![Python](https://img.shields.io/badge/python-%E2%89%A53.12-blue.svg)](pyproject.toml)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2.svg)](https://claude.com/claude-code)
 [![Codex](https://img.shields.io/badge/Codex-compatible-333.svg)](skills/ainiee-translate/references/codex-tools.md)
@@ -119,7 +119,7 @@ PYTHONPATH="$SKILL_DIR/scripts" "$AINIEE_PY" \
 | **B 每章过目** | 每章译完给你点头后才写回 | 需要细粒度监控 |
 | **C 全自动** | 一气跑完，歧义记入 `needs_review` 最后统一报告 | 风格已熟 |
 
-译完想再抓一轮 AI 味和误译：`/ainiee-translate:review 1-<总段数>`（见[质量闭环](#质量闭环)）。已有 AiNiee 工程缓存或旧 `cache.json`：`/ainiee-translate:import-project` 接管后续翻 / 润色 / 校验 / 重新导出。
+译完想再抓一轮 AI 味和误译：`/ainiee-translate:review 1-<总段数>`（见[质量闭环](#质量闭环)）。已有 AiNiee 工程缓存或旧 `cache.json`：`/ainiee-translate:import-project` 接管后续翻 / 润色 / 校验 / 重新导出。已有自己译好的整本 txt：parse 英文底本后 `/ainiee-translate:import-translation <译稿.txt>` 搬进工程，再审校、导出。
 
 ## 工作原理
 
@@ -188,6 +188,7 @@ work/review/               # 对抗性审核：config.json、EXAMPLES.md、group
 |---|---|---|
 | `/ainiee-translate:translate` | `<输入文件> [模块]` | 端到端翻译一本书 |
 | `/ainiee-translate:import-project` | `[list \| <缓存路径或 AiNiee 项目ID> <项目目录>]` | 导入已有项目继续处理 |
+| `/ainiee-translate:import-translation` | `<用户译稿.txt> [项目目录]` | 导入用户自译稿：按章对齐，Sonnet worker 原样搬运并补斜体，机械检查后写入 |
 | `/ainiee-translate:glossary` | `--config PATH [--analysis PATH]` | 从 AiNiee 配置/profile 构建锁定词汇表（`--config` 必填；用模块时词汇表随模块加载，不必重建）|
 | `/ainiee-translate:polish` | `[批大小]` | 润色 pass（`已译 → 已润色`，导出自动采用润色文本）|
 | `/ainiee-translate:export` | `<原始输入文件>` | 定稿导出（固定带 `--finalize`，仅 epub；其他格式用 CLI `export` 不带该参数）|

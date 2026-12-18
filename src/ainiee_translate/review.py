@@ -16,6 +16,9 @@ main agent runs between them so that no finding reaches cache.json un-gated:
              (also: duplicate ids rejected; `flags` kept only when they are this group's Blind Reader
              flags on the finding's own segment)
   check      read-only lint of a Reviewer's findings_X.jsonl (brief rules + this gate); exit 1 on errors
+             (--verdicts: a Challenger's verdicts_X.jsonl against challenge_X.jsonl)
+  bundle     one read-once md for a group's Reviewer (runs hints + coverage first) or Challenger
+             (runs pre + segs --mode slim first): role prompt, taxonomy, rules, redlines, inputs
   segs       the findings a Challenger must judge -> challenge_X.jsonl + their segments -> segs_X.json;
              --mode slim: every A/B challenged, flagged C/D auto-accepted (verdicts_X.auto.jsonl);
              --tier (v1.13): Blind-flag-corroborated findings below --min-sev auto-accepted
@@ -283,6 +286,35 @@ def check(f: dict, seg: dict | None, rules: Rules) -> tuple[bool, str, str | Non
     return True, "", new, sorted(override)
 
 
+def gate_detail(f: dict, seg: dict | None, rules: Rules, why: str) -> str:
+    """What exactly tripped the gate, and the way out -- so an agent fixes the line instead of
+    reading this module (ENT g5: a bundled Reviewer spent 6 of 12 turns finding out which settled
+    term / protected fragment / Latin token a rejected finding touched)."""
+    if seg is None or not isinstance(f.get("offending"), str) or not isinstance(f.get("proposed"), str):
+        return ""
+    off, prop, old = f["offending"], f["proposed"], seg["translated_text"]
+    if why == "E_settled_removed":
+        return f": drops settled {sorted(rules.settled_removed(off, prop))} -- keep it in proposed"
+    if why == "E_redline":
+        a, b = _hits(rules.redline, off), _hits(rules.redline, prop)
+        return f": redline words {dict(a)} -> {dict(b)} -- keep them exactly"
+    if why == "E_reverts_fix":
+        new = old.replace(off, prop, 1)
+        back = [x for x in rules.protected.get(int(f["text_index"]), ()) if x in new and x not in old]
+        return (f": brings back {back}, text an earlier meaning fix removed -- word it differently"
+                " (or leave it: the main agent can override)")
+    if why == "name_touch":
+        a, b = collections.Counter(LATIN.findall(off)), collections.Counter(LATIN.findall(prop))
+        return (f": Latin tokens differ (removed {sorted((a - b).elements())}, added {sorted((b - a).elements())})"
+                " -- only an A finding with \"latin_change\": true may change them (it goes to a human)")
+    if why == "forbid_char":
+        return f": proposed adds a forbidden character ({rules.forbid.pattern})"
+    if why.startswith("ambiguous"):
+        return ": offending must occur exactly once in ZH -- lengthen it" if old.count(off) else \
+            ": offending is not in this segment's ZH -- copy it verbatim"
+    return ""
+
+
 def _seg(segs: dict[int, dict], ti) -> dict | None:
     """The segment a finding/flag points at; None for a missing or non-integer text_index."""
     return segs.get(int(ti)) if isinstance(ti, int) or (isinstance(ti, str) and ti.isdigit()) else None
@@ -362,7 +394,7 @@ def check_file(paths: Paths, rules: Rules, g: str, path: str | None = None) -> l
                 errs.append(f"{i}: flags of another segment {other}")
         ok, why, _, _ = check(f, _seg(segs, f["text_index"]), rules)
         if not ok:
-            errs.append(f"{i}: gate {why}")
+            errs.append(f"{i}: gate {why}{gate_detail(f, _seg(segs, f['text_index']), rules, why)}")
         cat[c] += 1
         sev[s] += 1
     print("\n".join(errs) if errs else "OK")
@@ -556,6 +588,13 @@ READ_KINDS = {"omission": ("source_quote",), "addition": ("quote",), "mistransla
 
 
 def coverage(paths: Paths, groups: list[str]) -> int:
+    """Locked wrapper: parallel Reviewer bundles run coverage for their own groups at once, and all of
+    them read-modify-write the shared coverage.json / read_ok.json."""
+    with cache_io.locked(os.path.join(paths.root, "coverage.json")):
+        return _coverage(paths, groups)
+
+
+def _coverage(paths: Paths, groups: list[str]) -> int:
     """The Pair Reader's ledger read_X.jsonl proves each segment was read against its source: one row
     {"text_index", "verdict": "ok"} per clean segment, or one row per problem
     {"text_index", "verdict": "issue", "kind": omission|addition|mistranslation, "note",
@@ -830,6 +869,226 @@ def rules_slice(paths: Paths, groups: list[str], locked: str | None, examples: l
         print(f"[{g}] glossary={row['glossary']} rulings={row['rulings']} general={row['general']} "
               f"({size}/{full} chars of bullets) -> {op}")
     return out
+
+
+# -------------------------------------------------------------- bundle ----
+ROLES = ("reviewer", "challenger")
+
+
+def _reference(name: str) -> str | None:
+    """A file of the skill's references/ (plugin layout: scripts/ainiee_translate -> ../../references;
+    source checkout: src/ainiee_translate -> ../../skills/ainiee-translate/references)."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    up = os.path.dirname(os.path.dirname(here))
+    for d in (os.path.join(up, "references"), os.path.join(up, "skills", "ainiee-translate", "references")):
+        if os.path.exists(os.path.join(d, name)):
+            return os.path.join(d, name)
+    return None
+
+
+def _cmd(paths: Paths, *args: str) -> str:
+    """A shell command running this package's review CLI on the same review dir (paths quoted)."""
+    import shlex
+    import sys
+    scripts = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    run = ["--run", os.path.basename(paths.dir)] if paths.dir != paths.root else []
+    parts = [sys.executable, "-m", "ainiee_translate.review", *args, "--dir", paths.root, *run]
+    return f"PYTHONPATH={shlex.quote(scripts)} " + " ".join(shlex.quote(x) for x in parts)
+
+
+PART_TOKENS = 18000   # per bundle file; the Read tool refuses files over ~25k tokens
+
+
+def _tokens(s: str) -> int:
+    """Rough token estimate (CJK ~1.2 per char, the rest ~3.5 chars per token): sizes the bundle parts."""
+    han = len(re.findall(r"[\u3000-\u9fff\uff00-\uffef]", s))
+    return int(han * 1.2 + (len(s) - han) / 3.5)
+
+
+def _load(p, default=None):
+    if not os.path.exists(p):
+        return default
+    if p.endswith(".jsonl"):
+        return read_jsonl(p)
+    with open(p, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def bundle(paths: Paths, g: str, role: str, prompt: str | None = None, mode: str = "slim") -> dict:
+    """Everything one Reviewer / Challenger needs in one file, so it reads once and writes once
+    (ENT pilot: Reviewers took 14.8 turns, Challengers 12, mostly Bash-python reads of a dozen files,
+    each turn re-reading 56-100k of context). The mechanical steps that used to be separate Haiku
+    agents run here first, on this group's own files only (never cache.json):
+      reviewer:   hints (flags_g.jsonl -> hints_g.json) + coverage g (read_g.jsonl -> pairs_g.json),
+                  and rules g when rules_g.json is missing
+      challenger: pre (findings_g.jsonl -> findings_g.pre.jsonl) + segs --mode slim
+    -> {"bundle": [paths], "warnings": [...], "chars": n, "tokens": [per part]}; bundle None = nothing to
+    challenge. Large groups are cut into parts of <= PART_TOKENS at segment boundaries (bundle_<role>_<g>.K.md)."""
+    import contextlib
+    import io
+    warn: list[str] = []
+    quiet = io.StringIO()
+    rules = load_rules(paths)
+    os.makedirs(paths.groups, exist_ok=True)
+    if role == "reviewer":
+        if not os.path.exists(paths.f(f"rules_{g}.json")):
+            with contextlib.redirect_stdout(quiet):
+                rules_slice(paths, [g], os.path.join(os.path.dirname(os.path.abspath(paths.cache)),
+                                                    "glossary.locked.json"), [paths.shared("EXAMPLES.md")])
+        fp = paths.f(f"flags_{g}.jsonl")
+        if os.path.exists(fp):
+            with contextlib.redirect_stdout(quiet):
+                hints(paths, [fp])
+        else:
+            warn.append(f"no Blind Reader flags ({os.path.basename(fp)})")
+        if os.path.exists(paths.f(f"read_{g}.jsonl")):
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                n = coverage(paths, [g])
+            if n:
+                warn.append("pair-read ledger has errors (main agent re-runs the Pair Reader): "
+                            + " | ".join(buf.getvalue().strip().splitlines()[:5]))
+        else:
+            warn.append(f"no Pair Reader ledger (read_{g}.jsonl)")
+    else:
+        fp = paths.f(f"findings_{g}.jsonl")
+        if not os.path.exists(fp):
+            raise SystemExit(f"no {fp}: the Reviewer has not written its findings")
+        with contextlib.redirect_stdout(quiet):
+            pre(paths, rules, [fp])
+            segs_for(paths, [paths.f(f"findings_{g}.pre.jsonl")], mode=mode)
+        if not read_jsonl(paths.f(f"challenge_{g}.jsonl")):
+            return {"bundle": None, "warnings": warn, "chars": 0}
+
+    prompt = prompt or os.path.join(paths.root, "prompts", f"{role}.md")
+    if not os.path.exists(prompt):
+        raise SystemExit(f"no role prompt {prompt}: fill review_prompts.md's {role} template there first")
+    with open(prompt, encoding="utf-8") as fh:
+        task = fh.read().replace("{N}", g).strip()
+    work = os.path.dirname(os.path.abspath(paths.cache))
+    out = paths.f(f"{'findings' if role == 'reviewer' else 'verdicts'}_{g}.jsonl")
+    check_cmd = _cmd(paths, "check", paths.cache, g, *(["--verdicts"] if role == "challenger" else []))
+
+    P = [f"# {role} bundle — {g}", "", "## 任务", task, ""]
+    P += ["## 交付", f"- 产出文件：`{out}`（用一次 Write 写完，UTF-8，中文不转义，JSONL 一行一条）",
+          f"- 写完跑只读检查；报错写明了碰到什么、怎么改：用 Edit 只改报错的那几行，再跑，直到输出 OK：", "```", check_cmd, "```", ""]
+    if warn:
+        P += ["## 主控提示", *[f"- {w}" for w in warn], ""]
+    tax = _reference("review_taxonomy.md")
+    if tax:
+        with open(tax, encoding="utf-8") as fh:
+            P += ["## 分类清单（review_taxonomy.md）", fh.read().strip(), ""]
+    rs = _load(paths.f(f"rules_{g}.json"), {})
+    if rs:
+        from .batch import glossary_tsv
+        tsv = glossary_tsv({"terms": rs.get("glossary", []), "characters": rs.get("characters", [])})
+        if tsv:
+            P += ["## 本组词汇表（原文<TAB>译法；= 表示保留原文）", "```", tsv, "```", ""]
+        if rs.get("general") or rs.get("rulings"):
+            P += ["## 本书病例与裁定（rules_" + g + ".json）", *rs.get("general", []), *rs.get("rulings", []), ""]
+        if rs.get("decisions"):
+            P += [rs["decisions"].strip(), ""]
+    cfg = _load(paths.shared("config.json"), {}) or {}
+    red = [r if isinstance(r, str) else (r.get("re", "") + ("（可豁免）" if r.get("waivable") else ""))
+           for r in cfg.get("redline", [])]
+    if red or cfg.get("settled"):
+        P += ["## 红线与定稿（config.json）", "- redline（一个字都不许碰；正则）：" + " · ".join(f"`{x}`" for x in red),
+              "- settled（只加不删；正则）：" + " · ".join(f"`{x}`" for x in cfg.get("settled", [])), ""]
+    for name in ("POLISH_REDLINES.md", "STYLE_GUIDE.md", "AUTHOR_STYLE.md"):
+        p = os.path.join(work, name)
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as fh:
+                P += [f"## {name}", fh.read().strip(), ""]
+    flags = {r["text_index"]: r["flags"] for r in _load(paths.f(f"hints_{g}.json"), [])}
+    blocks: list[str] = []          # one per segment: flags / pair issues / findings ride under their text
+    if role == "reviewer":
+        ctx = _load(os.path.join(paths.groups, f"grp_{g}_ctx.json"), [])
+        if ctx:
+            P += ["## 前文（只读，接语境）", *[f"[{r['text_index']}] {r.get('translated_text') or ''}" for r in ctx], ""]
+        pairs = {r["text_index"]: r["issues"] for r in _load(paths.f(f"pairs_{g}.json"), [])}
+        src = paths.group_src(g)
+        P += [f"## 待审段（{len(src)} 段；盲读 flag {sum(len(v) for v in flags.values())} 条、"
+              f"对读问题 {sum(len(v) for v in pairs.values())} 条挂在所属段下）",
+              "每段：`### 段号` / `EN:` 源文 / `ZH:` 现译（offending 从这一行原样截取）/ "
+              "`FLAG` 盲读标记（id、severity、quote、why）/ `PAIR` 对读问题。", ""]
+        for i, r in sorted(src.items()):
+            L = [f"### {i}", "EN: " + r["source_text"], "ZH: " + r["translated_text"]]
+            L += ["FLAG " + json.dumps(x, ensure_ascii=False) for x in flags.get(i, [])]
+            L += ["PAIR " + json.dumps(x, ensure_ascii=False) for x in pairs.get(i, [])]
+            blocks.append("\n".join(L) + "\n")
+    else:
+        ch = [{k: v for k, v in f.items() if not k.startswith("_")} for f in read_jsonl(paths.f(f"challenge_{g}.jsonl"))]
+        per = collections.defaultdict(list)
+        for f in ch:
+            per[int(f["text_index"])].append(f)
+        segs = {r["text_index"]: r for r in _load(paths.f(f"segs_{g}.json"), [])}
+        P += [f"## 待审 findings（{len(ch)} 条，每条一个 verdict；挂在所属段下）",
+              "每段：`### 段号` / `EN:` 源文 / `ZH:` 现译 / `FLAG` 盲读标记 / `FINDING` 待审条目（JSON）。", ""]
+        for i in sorted(per):
+            r = segs.get(i, {})
+            L = [f"### {i}", "EN: " + r.get("source_text", ""), "ZH: " + r.get("translated_text", "")]
+            L += ["FLAG " + json.dumps(x, ensure_ascii=False) for x in flags.get(i, [])]
+            L += ["FINDING " + json.dumps(x, ensure_ascii=False) for x in per[i]]
+            blocks.append("\n".join(L) + "\n")
+    # the Read tool returns at most ~25k tokens per call: cut into parts the agent reads in one parallel turn
+    parts, cur = [], "\n".join(P) + "\n"
+    for blk in blocks:
+        if _tokens(cur) + _tokens(blk) > PART_TOKENS and _tokens(cur) > 0 and cur.count("\n### "):
+            parts.append(cur)
+            cur = f"# {role} bundle — {g}（续）\n\n"
+        cur += blk + "\n"
+    parts.append(cur)
+    base = paths.f(f"bundle_{role}_{g}")
+    stale = re.compile(re.escape(os.path.basename(base)) + r"(?:\.\d+)?\.md")   # not bundle_reviewer_g10 for g1
+    for old in [f for f in os.listdir(paths.dir) if stale.fullmatch(f)]:
+        os.remove(os.path.join(paths.dir, old))
+    files = [base + ".md"] if len(parts) == 1 else [f"{base}.{k}.md" for k in range(1, len(parts) + 1)]
+    for fp, txt in zip(files, parts):
+        with open(fp, "w", encoding="utf-8") as fh:
+            fh.write(txt)
+    return {"bundle": files, "warnings": warn, "chars": sum(map(len, parts)),
+            "tokens": [_tokens(t) for t in parts]}
+
+
+def check_verdicts(paths: Paths, rules: Rules, g: str, path: str | None = None) -> list[str]:
+    """Read-only lint of a Challenger's verdicts_<g>.jsonl against challenge_<g>.jsonl: one verdict per
+    challenged finding, nothing else; accept/reject/amend only; an amend's text passes the gate; any
+    category/severity field is valid. Same resolve() as `final`, so OK here means `final` takes it."""
+    import copy
+    path = path or paths.f(f"verdicts_{g}.jsonl")
+    want = {f["id"]: f for f in read_jsonl(paths.f(f"challenge_{g}.jsonl"))}
+    segs = paths.group_src(g)
+    errs, seen, tally = [], set(), collections.Counter()
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.readlines()
+    for ln, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        try:
+            v = json.loads(line)
+        except ValueError as e:
+            errs.append(f"L{ln}: bad JSON ({e})")
+            continue
+        i = v.get("id") if isinstance(v, dict) else None
+        if i not in want:
+            errs.append(f"L{ln}: id {i!r} is not in challenge_{g}.jsonl")
+            continue
+        if i in seen:
+            errs.append(f"{i}: duplicate verdict")
+            continue
+        seen.add(i)
+        f = copy.deepcopy(want[i])
+        why = resolve(f, v, segs, rules)
+        if why.startswith(("bad_verdict", "amend_failed")):
+            g_why = why.split(":", 1)[1] if why.startswith("amend_failed") else ""
+            errs.append(f"{i}: {why}{gate_detail(f, _seg(segs, f['text_index']), rules, g_why) if g_why else ''}")
+        tally[str(v.get("verdict")).strip().lower()] += 1
+    missing = [i for i in want if i not in seen]
+    if missing:
+        errs.append(f"{len(missing)} finding(s) without a verdict: {missing[:20]}")
+    print("\n".join(errs) if errs else "OK")
+    print(f"[{g}] challenged={len(want)} verdicts={len(seen)} {dict(tally)} errors={len(errs)}")
+    return errs
 
 
 # --------------------------------------------------------------- stats ----
@@ -1297,7 +1556,14 @@ def main(argv=None):
 
     ck = sub.add_parser("check", help="read-only lint of a Reviewer's findings_X.jsonl (brief rules + gate); exit 1 on errors")
     common(ck, groups=True)
-    ck.add_argument("--file", help="findings file to check (default <review dir>/findings_<GROUP>.jsonl; one group only)")
+    ck.add_argument("--file", help="file to check (default <review dir>/findings_<GROUP>.jsonl, or verdicts_ with --verdicts; one group only)")
+    ck.add_argument("--verdicts", action="store_true", help="check a Challenger's verdicts_X.jsonl against challenge_X.jsonl instead")
+    bu = sub.add_parser("bundle", help="one read-once file for a group's Reviewer/Challenger (runs hints+coverage / pre+segs first)")
+    common(bu)
+    bu.add_argument("group")
+    bu.add_argument("--role", choices=ROLES, required=True)
+    bu.add_argument("--prompt", help="role prompt (default <review root>/prompts/<role>.md; {N} -> group)")
+    bu.add_argument("--mode", choices=MODES, default="slim", help="challenger: segs mode (default slim)")
     common(sub.add_parser("pre", help="mechanical gate -> findings_X.pre.jsonl + rejected_X.jsonl"), files="FINDINGS_JSONL")
     sg = sub.add_parser("segs", help="findings + segments the Challenger needs -> challenge_X.jsonl / segs_X.json")
     common(sg, files="FINDINGS_PRE_JSONL")
@@ -1376,7 +1642,15 @@ def main(argv=None):
     if a.cmd == "check":   # read-only: before anything below creates directories
         if a.file and len(a.groups) != 1:
             ap.error("--file takes exactly one GROUP")
-        return 1 if sum(len(check_file(paths, rules, g, a.file)) for g in a.groups) else 0
+        fn = check_verdicts if a.verdicts else check_file
+        return 1 if sum(len(fn(paths, rules, g, a.file)) for g in a.groups) else 0
+    if a.cmd == "bundle":
+        r = bundle(paths, a.group, a.role, a.prompt, a.mode)
+        for w in r["warnings"]:
+            print("WARN", w)
+        print("BUNDLE " + " ".join(r["bundle"]) + f"  ({len(r['bundle'])} file(s), ~{sum(r['tokens'])} tokens: Read them all in one turn)"
+              if r["bundle"] else f"NOTHING_TO_CHALLENGE [{a.group}]: every finding was auto-accepted or gated out; no Challenger needed")
+        return 0
     if a.cmd in ("benchmark", "inventory"):
         try:
             lo, hi = (int(x) for x in a.range.split("-", 1))

@@ -153,6 +153,21 @@ v1.4.1 及更早版本的 epub 解析用 `soup.get_text(strip=True)` 抽文本�
 
 ---
 
+## 步骤 3 替代：导入用户自译稿（整本 txt/md）
+
+用户已经自己译完、只要 agent 审校和出书时，不翻译，搬运（`/ainiee-translate:import-translation`）：parse 英文底本后
+
+```bash
+<PFX> -m ainiee_translate.user_import align "$WORK/work/cache.json" <译稿.txt> --out-dir "$WORK/work/import"
+# Workflow 跑 references/import_workflow.js（args.groups = work/import/groups.json）：每组一个 Sonnet worker 原样搬运 + 补 <i>/<b>，自己 check 到 OK
+<PFX> -m ainiee_translate.user_import merge "$WORK/work/import"          # 重跑 check → final.jsonl + missing.json
+<PFX> -m ainiee_translate.batch write "$WORK/work/cache.json" "$WORK/work/import/final.jsonl"
+```
+
+按章匹配（目录页重复章名取正文那份），章内行级 DP 只给参考位置；`check` 强制「译文是用户原文的原样片段、用户每行都用上、标记个数与英文一致」。纯句级机械对齐会错位串段，不用。`missing.json` 是用户稿里没有的段，主控补译。
+
+---
+
 ## 步骤 2 替代：导入已有项目（含 AiNiee 缓存）
 
 不必每次从头解析。若已有一个翻译缓存——AiNiee 的工程缓存（`AinieeCacheData.json`）或另一个 ainiee-translate 项目的 `cache.json`（同为 `CacheProject` 格式）——可直接导入，再续翻/润色/校验/导出。
@@ -337,7 +352,7 @@ v1.4.1 及更早版本的 epub 解析用 `soup.get_text(strip=True)` 抽文本�
 **省 token 的派发方式**：agent 的开销主要是「轮次 × 上下文」——每多一次工具调用就把整段上下文再发一遍。所以让 agent **只读 bundle 一次、只写一次**，校验交给主控；
 agent 的最终消息只回段数、新词数和 ≤5 条拿不准的。并行 agent 的 prompt 把共用部分放最前、逐字相同，便于命中 prompt 缓存。
 
-**派子代理一律用 `subagent_type: "ainiee-translate:worker"`**（插件自带，只开 Read/Write/Bash），`model` 按环节显式传。通用的 general-purpose 每个先背约 72k token 的工具定义和清单，NF6 实测这一项占子代理花费四成；worker 首轮约 8k。插件更新后要新开会话才认得它。Codex 下无此类型，照常 `spawn_agent`。
+**派子代理一律用 `subagent_type: "ainiee-translate:worker"`**（插件自带，只开 Read/Write/Edit/Bash），`model` 按环节显式传。通用的 general-purpose 每个先背约 72k token 的工具定义和清单，NF6 实测这一项占子代理花费四成；worker 首轮约 8k。插件更新后要新开会话才认得它。Codex 下无此类型，照常 `spawn_agent`。
 
 **唯一铁律：subagent 绝不写 `cache.json`**。subagent 只产出 `trans_N.jsonl` + `newterms_N.txt`，**主控 validate 后一次 `batch write`**。
 各 agent 共享 `STYLE_GUIDE.md`（用 `references/style_guide_template.md` 生成，要点从已确认的样章反推）+ 可选 `BOOK_BIBLE.md`
@@ -459,12 +474,12 @@ Consistency auditor；主控只跑机械闸门：`review pre`（`offending` 恰�
 <PFX> -m ainiee_translate.review rules "$WORK/work/cache.json" g1 g2          # → rules_gN.json（agent 读它，不读整份 EXAMPLES）
 <PFX> -m ainiee_translate.review blind "$WORK/work/cache.json" g1 g2
 # … Blind Reader ×N（Opus，只读中文）→ flags_gN.jsonl …
-<PFX> -m ainiee_translate.review hints "$WORK/work/cache.json" "$WORK/work/review"/flags_g*.jsonl
-# … Reviewer ×N（Opus，读 hints_gN.json）→ findings_gN.jsonl，各自跑 `review check <cache> gN` 到 OK …
-<PFX> -m ainiee_translate.review pre  "$WORK/work/cache.json" "$WORK/work/review"/findings_g*.jsonl
-<PFX> -m ainiee_translate.review segs --mode slim "$WORK/work/cache.json" "$WORK/work/review"/findings_g*.pre.jsonl   # → challenge_gN.jsonl + verdicts_gN.auto.jsonl
-<PFX> -m ainiee_translate.review inventory "$WORK/work/cache.json" --range 438-719
-# … Challenger ×N（读 challenge_gN.jsonl）+ Consistency ×1 → verdicts_gN.jsonl / findings_D.jsonl …
+# … Pair Reader ×N → read_gN.jsonl …
+# … Reviewer ×N（Opus）：第 0 步 `review bundle <cache> gN --role reviewer`（内部跑 hints + coverage，拼 1–3 个读一次的文件）
+#     → 一次 Write 出 findings_gN.jsonl，跑 `review check <cache> gN` 到 OK …
+# … Challenger ×N：第 0 步 `review bundle <cache> gN --role challenger`（内部跑 pre + segs --mode slim）
+#     → verdicts_gN.jsonl，跑 `review check <cache> gN --verdicts` 到 OK …
+# … Consistency ×1：第 0 步 `review inventory <cache> --range 438-719` → findings_D.jsonl …
 <PFX> -m ainiee_translate.review stats "$WORK/work/cache.json" g1 g2           # → stats.md：各格否决率，>2% 的移回送审
 <PFX> -m ainiee_translate.review final "$WORK/work/cache.json" g1 g2 D
 <PFX> -m ainiee_translate.batch apply "$WORK/work/cache.json" "$WORK/work/review"/apply_g*.json --source adversarial
@@ -550,7 +565,7 @@ $PFX -m ainiee_translate.batch write "$WORK/work/cache.json" "$WORK/work/par"/tr
 
 # 对抗性审核：切组 / 闸门 / 抽段 / 术语清单 / 合并 verdicts / 过目表 / 勾选 / 基准打分 / 留痕（详见 references/adversarial_review.md）
 $PFX -m ainiee_translate.batch split "$WORK/work/cache.json" --stage review --range 438-719 --prefix g --out-dir "$WORK/work/review/groups" --context 3
-$PFX -m ainiee_translate.review rules|blind|hints|coverage|check|pre|segs [--mode slim|--tier]|final|merge|pick|inventory|stats|benchmark|score|log|ledger|import "$WORK/work/cache.json" [--run R] …
+$PFX -m ainiee_translate.review rules|blind|hints|coverage|bundle --role reviewer|challenger|check [--verdicts]|pre|segs [--mode slim|--tier]|final|merge|pick|inventory|stats|benchmark|score|log|ledger|import "$WORK/work/cache.json" [--run R] …
 $PFX -m ainiee_translate.review dual-merge "$WORK/work/cache.json" opus_*.jsonl fable_*.jsonl --out fix_input.json
 ```
 

@@ -20,7 +20,7 @@ def _strip_quoted(line: str) -> str:
 
 
 def test_templates_found():
-    assert {p.name for p in TEMPLATES} >= {"adversarial_workflow.js", "parallel_workflow.js", "review_workflow.js"}
+    assert {p.name for p in TEMPLATES} >= {"adversarial_workflow.js", "parallel_workflow.js", "review_workflow.js", "import_workflow.js"}
 
 
 @pytest.mark.parametrize("path", TEMPLATES, ids=lambda p: p.name)
@@ -59,3 +59,11 @@ def test_template_parses_and_q_round_trips(path, tmp_path):
     quoted = subprocess.run(["node", "-e", js], capture_output=True, text=True, check=True).stdout
     echoed = subprocess.run(["sh", "-c", f"printf %s {quoted}"], capture_output=True, text=True, check=True).stdout
     assert echoed == raw
+
+
+def test_adversarial_workflow_has_no_haiku_command_agents():
+    """v1.22: hints/coverage and pre/segs run inside `review bundle`, inventory inside the Consistency
+    auditor's step 0 -- a separate agent that only runs commands carries ~9.7k of prompt prefix each."""
+    src = (REF / "adversarial_workflow.js").read_text(encoding="utf-8")
+    assert "haiku" not in src and "const sh =" not in src
+    assert "review bundle" in src and "--role ${r}" in src
