@@ -32,6 +32,7 @@ context: fork
    R merge $C G D            # → review_ALL.md
    ```
    再跑 `verify` / `audit` / `scan --mode strays`，与审核前比对无新增，然后 `/ainiee-translate:export`。
+   `audit` 的 `same_source_diff` 必须为 0：原文相同（≥40 字，去标记和空白）的段被不同审核组改成了不同译文。每组选定一版（拿不准就列给用户），`batch apply --source editor` 写到该组每个段号。第 8 步 pick 写回后、外部审写回后各再跑一次。
 8. **过目**。把 `review_ALL.md`、自动写回了哪些 id、`coverage.json` 的合计和 `unanswered` 交给用户。用户点名要改的：`R pick $C G D --ids …`（或 `--min-sev 2 --exclude X`）→ `apply_pick.json` → `batch apply … --source user`。用户说改坏的：写一条反向 apply 回退，并 `R log $C --stage revert`。
 
 可选 `--benchmark <校对前备份>`：先在人工校对过的章节上打分（`batch split --stage review` 切该备份 + `R benchmark` + 跑 b 组 + `R score`），召回（剔除泄露段）≥60% 且 Challenger 精度 ≥80% 再铺其余章节。

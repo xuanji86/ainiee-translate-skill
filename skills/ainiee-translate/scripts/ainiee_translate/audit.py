@@ -11,6 +11,8 @@ Two tiers, shared by `batch write` (gate), `batch validate` (pre-write) and the
   translated book titles switching from <i> to 《》 — or the marks are closed
   out of order / cross each other or a ⟦n⟧…⟦/n⟧ pair, which would export as
   broken XHTML and is never waivable).
+- same_source_diff (hard, cross-segment, audit CLI only) → segments whose sources are identical
+  (<i>/<b>, ⟦n⟧, whitespace ignored; >= DUP_MIN_CHARS left) translated differently.
 - soft  → style slips worth a look, tallied not blocking: identical_untranslated,
   markup_leak, and — only when the target contains CJK — halfwidth_punct,
   halfwidth_period, cjk_corner_quote, ascii_ellipsis, single_dash, inner_space,
@@ -29,7 +31,38 @@ _HAN = re.compile(r"[一-鿿]")
 
 _TOKEN = re.compile(r"⟦/?\d+⟧")
 
-HARD_KINDS = ("empty", "token_mismatch", "tag_mismatch")
+HARD_KINDS = ("empty", "token_mismatch", "tag_mismatch", "same_source_diff")
+DUP_MIN_CHARS = 40     # shorter repeats (chapter titles, "Yes, sir.") may rightly read differently
+SAME_SOURCE_FIX = ("same_source_diff: segments with the same source (ignoring <i>/<b>, ⟦n⟧, spaces) have different "
+                   "translations -- review groups each fixed their own copy (ENT: the dateline in 5 places, 5 wordings). "
+                   "Pick one wording per group (a human or the review decides) and write it to every index with "
+                   "`batch apply --source editor` (rows {text_index, translated_text}, markup as in each source).")
+
+
+def _flat(s: str) -> str:
+    return re.sub(r"\s+", "", _TOKEN.sub("", _MARK.sub("", s or "")))
+
+
+def same_source_diff(items: list[dict], statuses=(1, 2), min_chars: int = DUP_MIN_CHARS) -> list[dict]:
+    """Groups of translated segments whose sources are the same after removing <i>/<b>, ⟦n⟧ and
+    whitespace (>= min_chars left) but whose translations, normalised the same way, differ.
+    -> [{"source": excerpt, "variants": [{"segments": [idx…], "target": excerpt}…]}]."""
+    by_src: dict[str, list[dict]] = {}
+    for it in items:
+        if it.get("translation_status") in statuses and (it.get("translated_text") or "").strip():
+            k = _flat(it.get("source_text"))
+            if len(k) >= min_chars:
+                by_src.setdefault(k, []).append(it)
+    out = []
+    for group in by_src.values():
+        var: dict[str, list] = {}
+        for it in group:
+            var.setdefault(_flat(it["translated_text"]), []).append(it)
+        if len(var) > 1:
+            out.append({"source": group[0]["source_text"][:80],
+                        "variants": [{"segments": [x["text_index"] for x in v], "target": v[0]["translated_text"][:60]}
+                                     for v in sorted(var.values(), key=lambda v: (-len(v), v[0]["text_index"]))]})
+    return sorted(out, key=lambda g: min(i for v in g["variants"] for i in v["segments"]))
 
 
 def token_mismatch(src: str, tgt: str) -> bool:
@@ -150,6 +183,10 @@ def audit_items(items: list[dict], allow_tag_mismatch: bool = False,
             row["segments"].append(it["text_index"])
             if len(row["samples"]) < sample:
                 row["samples"].append({"text_index": it["text_index"], "source": s[:120], "target": t[:120]})
+    dup = same_source_diff(items, statuses)
+    if dup:   # cross-segment: count = groups, segments = every index involved
+        out["same_source_diff"] = {"count": len(dup), "groups": dup, "fix": SAME_SOURCE_FIX,
+                                   "segments": [i for g in dup for v in g["variants"] for i in v["segments"]]}
     return dict(sorted(out.items(), key=lambda kv: -kv[1]["count"]))
 
 
@@ -181,6 +218,10 @@ def main(argv=None):
         for k, v in rep.items():
             segs = v["segments"]
             print(f"{k:24s} {v['count']:5d}  {segs[:12]}{' …' if len(segs) > 12 else ''}")
+            for g in v.get("groups", []):
+                print("    " + "  |  ".join(f"{x['segments']} {x['target']}" for x in g["variants"]))
+        if "same_source_diff" in rep:
+            print(SAME_SOURCE_FIX)
         if a.out:
             print(f"report -> {a.out}")
     sys.stderr.write(f"{hard} hard issue(s), {sum(v['count'] for v in rep.values()) - hard} warning(s)\n")
