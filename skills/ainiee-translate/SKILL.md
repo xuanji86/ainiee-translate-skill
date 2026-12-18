@@ -447,7 +447,8 @@ verify 是**词汇表执行器**，不是**发现器**。它只能发现「锁�
 <PFX> -m ainiee_translate.glossary lint --locked "$WORK/work/glossary.locked.json"         # alias 带头衔（verify 假阳性源）、两人共用同一 alias、同姓角色、重复/缺译名的术语
 ```
 
-`audit` 与 `batch write` 闸门用同一套检查，所以正常写入的项目 `empty`/`tag_mismatch` 应为 0（`tag_mismatch` 含标记反序 / 交叉嵌套，老数据里可能查出来）；警告类按段号抽查。
+`same_source_diff`（硬伤，只在 `audit` 里查）：原文去掉 `<i>/<b>`、`⟦n⟧` 和空白后相同、且不短于 40 字的段，译文不一致——典型是对抗审各组、Codex 审各改各的（ENT：时间地点行 5 处 5 种写法）。输出逐组列出各写法与段号；选定一版后用 `batch apply --source editor` 写到每个段号。章名、短对白不查，目录/ncx 用 `cache fill-dupes`。
+`audit` 与 `batch write` 闸门用同一套逐段检查，所以正常写入的项目 `empty`/`tag_mismatch` 应为 0（`tag_mismatch` 含标记反序 / 交叉嵌套，老数据里可能查出来）；警告类按段号抽查。
 `glossary lint` 的 `alias_has_title`（如 `Admiral Hollis`）会让 verify 在头衔被翻译的每一处都误报，`alias_collides`（`Ashby` 同时挂在 Owen Ashby 与 Tom Ashby 下）说明清洗时把两个人并了——改表再 verify。
 
 **推荐校对闭环**：`verify`（清掉表内硬伤）→ `audit`（机械硬伤与风格）→ `glossary lint`（表结构）→ `scan --mode all`（`discover`→`inconsistent` 全改、`never_preserved` 挑真名；`terms`→补回被漏成英文的术语；`strays`→揪幻觉错名；`merges`→收粘连词）→ **把确认的真名/地名补进 `glossary.locked.json` 的 `characters`，保留英文的通名补进 `terms`（`keep_source:true`），有中文译名的术语进 `terms`（带 `dst`）** → 再 `verify`（这下表全了，能守住；忽略代词省略类误报）。改已有译文一律用 `batch apply`（保住状态、记来源）。
@@ -486,6 +487,7 @@ Consistency auditor；主控只跑机械闸门：`review pre`（`offending` 恰�
 <PFX> -m ainiee_translate.review merge "$WORK/work/cache.json" g1 g2 D        # → review_ALL.md 给用户
 <PFX> -m ainiee_translate.review pick "$WORK/work/cache.json" g1 g2 D --min-sev 2 --exclude g1-041   # 「严重度 2 以上全改，除了 g1-041」
 <PFX> -m ainiee_translate.batch apply "$WORK/work/cache.json" "$WORK/work/review"/apply_pick.json --source user
+<PFX> -m ainiee_translate.audit "$WORK/work/cache.json"     # 每次写回（apply / pick / Codex）后复查：same_source_diff 必须为 0
 ```
 
 **第二轮及以后加 `--run <名>`**（如 `--run ch11-end`）：本轮文件进 `review/<名>/`，`config.json`/`EXAMPLES.md` 仍用根目录共享的，不会与上一轮的 g1… 撞名。

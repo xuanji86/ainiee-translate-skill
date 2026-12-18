@@ -187,11 +187,14 @@ review/
 <PFX> -m ainiee_translate.batch apply <PROJ>/work/cache.json $REV/apply_g1.json $REV/apply_g2.json --source adversarial
 <PFX> -m ainiee_translate.review log <PROJ>/work/cache.json --stage apply --group g1 --file $REV/apply_g1.meta.json
 <PFX> -m ainiee_translate.verify <PROJ>/work/cache.json <PROJ>/work/glossary.locked.json
-<PFX> -m ainiee_translate.audit  <PROJ>/work/cache.json
+<PFX> -m ainiee_translate.audit  <PROJ>/work/cache.json      # 含 same_source_diff：原文相同（≥40 字）的段译文不一致，各组各改各的会造成
 # 6. C/D 合并成一张表给用户；用户点名的 id（或 --min-sev N --exclude …）用 pick 生成 apply 文件再 batch apply
 <PFX> -m ainiee_translate.review merge <PROJ>/work/cache.json g1 g2 D            # → review_ALL.md
 <PFX> -m ainiee_translate.review pick  <PROJ>/work/cache.json g1 g2 D --ids g1-012 g1-043 D-001   # → apply_pick.json
 <PFX> -m ainiee_translate.batch apply <PROJ>/work/cache.json $REV/apply_pick.json --source user
+# 7. pick / 外部审（Codex）写回之后再跑一次 audit：same_source_diff 必须为 0。逐组列出的不同写法选定一版，
+#    batch apply --source editor 写到该组每个段号（ENT：时间地点行 5 处 5 种写法、节选与正文同段两种译法）
+<PFX> -m ainiee_translate.audit  <PROJ>/work/cache.json
 ```
 
 闸门顺序（`review pre` 逐条）：必填字段 → 字段类型（`id` 字符串/整数，`offending`/`proposed` 字符串，否则 `bad_type`）→

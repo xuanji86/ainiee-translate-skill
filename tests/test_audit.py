@@ -67,3 +67,26 @@ def test_marks_closed_out_of_order_or_crossing_are_a_tag_mismatch():
     assert audit.hard_checks(src, "</i>翠鸟号<i>起航了。", allow_tag_mismatch=True) == ["tag_mismatch"]
     # a source that is itself crossed (legacy parse) is only held to the count rule
     assert audit.hard_checks("<i>a<b>b</i>c</b>", "<i>甲<b>乙</i>丙</b>") == []
+
+
+def _it(i, s, t, st=1):
+    return {"text_index": i, "source_text": s, "translated_text": t, "translation_status": st}
+
+
+def test_same_source_diff_reports_long_repeats_translated_differently():
+    long_src = "<b>The early twenty-fifth century Terrebonne Parish, Louisiana</b>"
+    items = [_it(1, long_src, "<b>二十五世纪初 路易斯安那州特勒博恩堂区</b>"),
+             _it(2, "The early twenty-fifth century   Terrebonne Parish, Louisiana", "二十五世纪初 路易斯安那州特勒博恩堂区"),  # same after normalising
+             _it(3, long_src, "<b>二十五世纪早期 路易斯安那州泰勒邦县</b>"),
+             _it(4, "Yes, sir.", "是，长官。"), _it(5, "Yes, sir.", "遵命，长官。"),                     # short: allowed to differ
+             _it(6, long_src, "", 0)]                                                               # untranslated: ignored
+    rep = audit.audit_items(items)
+    row = rep["same_source_diff"]
+    assert row["count"] == 1 and sorted(row["segments"]) == [1, 2, 3]
+    assert [v["segments"] for v in row["groups"][0]["variants"]] == [[1, 2], [3]]
+    assert "batch apply" in row["fix"] and "same_source_diff" in audit.HARD_KINDS
+
+
+def test_same_source_diff_quiet_when_consistent():
+    s = "Feeling unaccountably calmed by the knowledge that the deed was done, he slept."
+    assert "same_source_diff" not in audit.audit_items([_it(1, s, "他睡了。"), _it(2, s, "他 睡了。", 2)])
