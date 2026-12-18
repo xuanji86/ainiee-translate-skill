@@ -15,7 +15,9 @@ export const meta = {
 }
 
 const { proj, pfx, rev, groups, range, model } = args
-const cache = `${proj}/work/cache.json`
+// q()：拼进 shell 命令的路径一律经它加单引号（工程目录常带空格，如 ~/Desktop/Star Trek）。tests/test_workflow_templates.py 会拦裸路径。
+const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`
+const cache = q(`${proj}/work/cache.json`)
 const W = 'ainiee-translate:worker'   // 只开 Read/Write/Bash 的插件子代理：首轮提示约 8k，general-purpose 约 72k
 const M = model || 'opus'
 const RUN = { type: 'object', properties: { ok: { type: 'boolean' }, tail: { type: 'string' } }, required: ['ok'] }
@@ -40,14 +42,14 @@ const results = await pipeline(
   g => parallel([() => role('blind', g), () => role('pair', g)]),
   async (_, g) => {
     const r = await sh(`hints+coverage:${g}`, 'Read',
-      [`review hints ${cache} ${rev}/flags_${g}.jsonl`, `review coverage ${cache} ${g}`])
+      [`review hints ${cache} ${q(`${rev}/flags_${g}.jsonl`)}`, `review coverage ${cache} ${g}`])
     if (!r || !r.ok) log(`${g}: hints/coverage 未过（${r ? r.tail.slice(-200) : '无结果'}），Reviewer 照常跑，主控事后补对读`)
     return r
   },
   (_, g) => role('reviewer', g),
   async (_, g) => {
     const r = await sh(`gate:${g}`, 'Review',
-      [`review pre ${cache} ${rev}/findings_${g}.jsonl`, `review segs --mode slim ${cache} ${rev}/findings_${g}.pre.jsonl`])
+      [`review pre ${cache} ${q(`${rev}/findings_${g}.jsonl`)}`, `review segs --mode slim ${cache} ${q(`${rev}/findings_${g}.pre.jsonl`)}`])
     if (!r || !r.ok) throw new Error(`${g}: gate failed ${r ? r.tail.slice(-300) : ''}`)
     return r
   },

@@ -13,6 +13,8 @@ export const meta = {
 }
 
 const { proj, pfx, groups, reviewers, editor, editorBatch } = args
+// q()：拼进 shell 命令的路径一律经它加单引号（工程目录常带空格，如 ~/Desktop/Star Trek）。tests/test_workflow_templates.py 会拦裸路径。
+const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`
 const dir = `${proj}/work/dual`
 const W = 'ainiee-translate:worker'   // 只开 Read/Write/Bash 的插件子代理
 const DONE = { type: 'object', properties: { count: { type: 'number' }, sev2: { type: 'number' } }, required: ['count'] }
@@ -28,7 +30,7 @@ phase('Merge')
 const files = groups.flatMap(g => reviewers.map(who => `${dir}/${who}_${g}.jsonl`))
 const merged = await agent(
   `只跑这一条命令，原样返回它最后一行的 JSON：\n` +
-  `${pfx} -m ainiee_translate.review dual-merge ${proj}/work/cache.json ${files.join(' ')} --out ${dir}/fix_input.json`,
+  `${pfx} -m ainiee_translate.review dual-merge ${q(`${proj}/work/cache.json`)} ${files.map(q).join(' ')} --out ${q(`${dir}/fix_input.json`)}`,
   { label: 'dual-merge', phase: 'Merge', model: 'haiku', agentType: W })
 log(`merged: ${merged}`)
 
