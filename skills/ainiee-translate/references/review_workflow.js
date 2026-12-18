@@ -16,7 +16,7 @@ const { proj, pfx, groups, reviewers, editor, editorBatch } = args
 // q()：拼进 shell 命令的路径一律经它加单引号（工程目录常带空格，如 ~/Desktop/Star Trek）。tests/test_workflow_templates.py 会拦裸路径。
 const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`
 const dir = `${proj}/work/dual`
-const W = 'ainiee-translate:worker'   // 只开 Read/Write/Bash 的插件子代理
+const W = 'ainiee-translate:worker'   // 只开 Read/Write/Edit/Bash 的插件子代理
 const DONE = { type: 'object', properties: { count: { type: 'number' }, sev2: { type: 'number' } }, required: ['count'] }
 const reviewPrompt = (g, who) =>
   `你是出版级英译中审校。读 ${dir}/bundle_${g}.md（只读这一个文件），照「交付」一节审稿，` +

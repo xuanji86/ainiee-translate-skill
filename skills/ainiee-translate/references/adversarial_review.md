@@ -10,7 +10,7 @@ ch2–5 仍抓出 ~80 段问题——几乎全是词法/搭配层（非词、固
 |---|---|---|---|---|
 | **Blind Reader** | Opus | **只读中文**（`groups/blind_X.json`）+ 分类清单 + `EXAMPLES.md` + 红线 | `flags_X.jsonl` | **奖励召回**：读者读着绊一下就标；不看原文，不必给改法 |
 | **Pair Reader** | Opus | 本组源文+现译、`rules_X.json`、前几段语境 | `read_X.jsonl`（**每段一行**结论，`review coverage` 自检） | 只管漏译／增译／误译，不碰文风；每段都得交 ok 或 issue，引文必须原样——「漏译 0」由台账证明 |
-| **Reviewer** | Opus | 本组源文+现译、`hints_X.json`（盲读标记+源文）、分类清单、`EXAMPLES.md`、红线/风格指南、前几段语境 | `findings_X.jsonl`（直接写，`review check` 自检） | **奖励召回**：每条 flag 对照源文判断；A/B 都写、C 只写 sev≥2、不写 D；用词病改词，句式病**整句重写**；每条引用源文证据 |
+| **Reviewer** | Opus | `review bundle --role reviewer` 拼的 1–3 个文件：本组源文+现译（段下挂盲读 flag 与对读问题）、分类清单、`rules_X.json`、红线/作者文风、前几段语境 | `findings_X.jsonl`（一次 Write，`review check` 自检） | **奖励召回**：每条 flag 对照源文判断；A/B 都写、C 只写 sev≥2、不写 D；用词病改词，句式病**整句重写**；每条引用源文证据 |
 | **Challenger** | Opus（另一实例） | `challenge_X.jsonl` + 涉及段 + 红线 + `rules_X.json`/`EXAMPLES.md` + 盲读标记 | `verdicts_X.jsonl` | **奖励否决**：违反红线 / 引入新错 → reject；「原译没错」对 A 类总能用，对有 flag 的 B/C 不能用；可 amend |
 | **Consistency auditor** | Opus ×1 | `review inventory` 生成的术语清单 | `findings_D.jsonl` | 只判「同一英文词该不该一个译法」 |
 | **主控** | — | 全部产物 | `apply_X.json`、`review_X.md`、`review_log.jsonl` | `review pre/final` 闸门 → A/B `batch apply --source adversarial`，C/D 列给用户 |
@@ -165,19 +165,20 @@ review/
 <PFX> -m ainiee_translate.review rules <PROJ>/work/cache.json g1 g2
 # 0.5 盲读：去掉源文，每组一个 Blind Reader（Opus 并发）→ flags_gN.jsonl；校验并挂回源文 → hints_gN.json
 <PFX> -m ainiee_translate.review blind <PROJ>/work/cache.json g1 g2
-<PFX> -m ainiee_translate.review hints <PROJ>/work/cache.json $REV/flags_g1.jsonl $REV/flags_g2.jsonl
 # 0.6 对读台账：先出待读清单 groups/read_gN.json（首轮全组；之后只含没按现文判过 ok 的段，记在 <review 根>/read_ok.json）
 <PFX> -m ainiee_translate.review coverage <PROJ>/work/cache.json g1 g2 --todo
 #     每组一个 Pair Reader（Opus，可与盲读并行；清单为空的组不派）→ read_gN.jsonl；核对每段都有结论、引文原样 → pairs_gN.json + coverage.json
-<PFX> -m ainiee_translate.review coverage <PROJ>/work/cache.json g1 g2        # exit 1 = 有段没交结论或引文对不上
-# 1. 每组一个 Reviewer（Opus，滚动派发；读 hints_gN.json 与 pairs_gN.json；prompt 见 review_prompts.md）；Reviewer 自己跑只读检查到 OK：
+# 1. 每组一个 Reviewer（Opus，滚动派发；prompt 见 review_prompts.md）。第 0 步自己跑 bundle：内部先 hints（flags_gN → hints_gN.json）
+#    + coverage gN（read_gN → pairs_gN.json，有缺口打 WARN），再拼成 1–3 个 bundle_reviewer_gN*.md；一轮读完、一次写完、check 到 OK：
+<PFX> -m ainiee_translate.review bundle <PROJ>/work/cache.json g1 --role reviewer
 <PFX> -m ainiee_translate.review check <PROJ>/work/cache.json g1          # exit 1 = 有错，逐行列出
 <PFX> -m ainiee_translate.review log <PROJ>/work/cache.json --stage reviewer --group g1 --model claude-opus-5 --agent rev-g1 --file $REV/findings_g1.jsonl
-# 2. 预闸门 + 抽 Challenger 要看的段
-<PFX> -m ainiee_translate.review pre  <PROJ>/work/cache.json $REV/findings_g1.jsonl $REV/findings_g2.jsonl
-<PFX> -m ainiee_translate.review segs <PROJ>/work/cache.json --mode slim $REV/findings_g1.pre.jsonl $REV/findings_g2.pre.jsonl
+# 2. 每组一个 Challenger（该组 Reviewer 落地就派，不等别组）。第 0 步 bundle 内部跑预闸门 pre + segs --mode slim
+#    （→ findings_gN.pre.jsonl / challenge_gN.jsonl / segs_gN.json；没有要审的打印 NOTHING_TO_CHALLENGE），产出后 check --verdicts 到 OK：
+<PFX> -m ainiee_translate.review bundle <PROJ>/work/cache.json g1 --role challenger
+<PFX> -m ainiee_translate.review check <PROJ>/work/cache.json g1 --verdicts
+# 3. 全部 Reviewer 落地后一个 Consistency auditor，第 0 步：
 <PFX> -m ainiee_translate.review inventory <PROJ>/work/cache.json --range 438-719      # → inventory.json
-# 3. 每组一个 Challenger（读 challenge_gN.jsonl；该组 segs 一出就派，不等别组）+ 全部 Reviewer 落地后一个 Consistency auditor
 #    前几组落地后：<PFX> -m ainiee_translate.review stats <PROJ>/work/cache.json g1 g2 …   # → stats.md，看分级是否安全
 # 4. 终闸门：合并 verdicts → apply_X.json（A/B）+ review_X.md（C/D）
 <PFX> -m ainiee_translate.review pre   <PROJ>/work/cache.json $REV/findings_D.jsonl

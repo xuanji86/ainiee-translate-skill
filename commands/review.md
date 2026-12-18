@@ -18,20 +18,10 @@ context: fork
    R blind $C G              # → groups/blind_gN.json：只含中文
    R coverage $C G --todo    # → groups/read_gN.json：待对读的段，清单为空的组不派 Pair Reader
    ```
-3. **盲读 + 对读**（同一波）。每组一个 Blind Reader → `flags_gN.jsonl`；一个 Pair Reader → `read_gN.jsonl`，每段一行结论。收齐后：
-   ```bash
-   R hints $C $REV/flags_g*.jsonl    # → hints_gN.json
-   R coverage $C G                   # → pairs_gN.json + coverage.json
-   ```
-   `coverage` 退出码 1 = 有段没交结论或引文对不上：退回该组补齐，不带缺口往下走。
-4. **Reviewer**。每组一个，读 `hints_gN.json` 和 `pairs_gN.json`（每条对读问题都要落成 A 类 finding），直接写 `findings_gN.jsonl`，自己跑 `R check $C gN` 到 OK。
-5. **预闸门**。
-   ```bash
-   R pre $C $REV/findings_g*.jsonl                     # → findings_gN.pre.jsonl / rejected_gN.jsonl
-   R segs --mode slim $C $REV/findings_g*.pre.jsonl    # → challenge_gN.jsonl + segs_gN.json；有盲读 flag 的 C 直接放行
-   R inventory $C --range $1                           # → inventory.json
-   ```
-6. **Challenger + Consistency auditor**。每组一个 Challenger（读 `challenge_gN.jsonl`、`segs_gN.json`、`rules_gN.json`、`hints_gN.json` 和红线；读者绊过的 B/C 不许以「原译可通／偏好」否决）→ `verdicts_gN.jsonl`。全书一个 Consistency auditor（读 `inventory.json`）→ `findings_D.jsonl`。前 3–5 组收齐后 `R stats $C G` → `stats.md`，哪一格否决率 >2% 就把它移回送审。
+3. **盲读 + 对读**（同一波）。每组一个 Blind Reader → `flags_gN.jsonl`；一个 Pair Reader → `read_gN.jsonl`，每段一行结论。
+4. **Reviewer**。每组一个。第 0 步跑 `R bundle $C gN --role reviewer`：它先跑 `hints`（→ `hints_gN.json`）和 `coverage gN`（→ `pairs_gN.json`；有缺口打印 WARN，主控事后退回该组 Pair Reader 补齐），再把 prompt、规则、红线、待审段（每段下挂盲读 FLAG 与对读 PAIR）拼成 1–3 个 `bundle_reviewer_gN*.md`。Reviewer 一轮并行读完，一次 Write 出 `findings_gN.jsonl`，跑 `R check $C gN` 到 OK。
+5. **Challenger**。每组一个，Reviewer 落地就派。第 0 步跑 `R bundle $C gN --role challenger`：先跑 `pre`（→ `findings_gN.pre.jsonl` / `rejected_gN.jsonl`）和 `segs --mode slim`（→ `challenge_gN.jsonl`；有盲读 flag 的 C 直接放行），再拼 bundle；打印 `NOTHING_TO_CHALLENGE` 就不用审。Challenger 一次 Write 出 `verdicts_gN.jsonl`，跑 `R check $C gN --verdicts` 到 OK（读者绊过的 B/C 不许以「原译可通／偏好」否决）。
+6. **Consistency auditor**。全部 Reviewer 落地后全书一个：第 0 步 `R inventory $C --range $1`（→ `inventory.json`），读它 → `findings_D.jsonl`。前 3–5 组收齐后 `R stats $C G` → `stats.md`，哪一格否决率 >2% 就把它移回送审。
 7. **终闸门与写回**。
    ```bash
    R pre $C $REV/findings_D.jsonl

@@ -17,7 +17,7 @@ const { proj, pfx, groups, model } = args
 // q()：拼进 shell 命令的路径一律经它加单引号（工程目录常带空格，如 ~/Desktop/Star Trek）。tests/test_workflow_templates.py 会拦裸路径。
 const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`
 const par = `${proj}/work/par`
-const W = 'ainiee-translate:worker'   // 只开 Read/Write/Bash 的插件子代理：首轮提示约 8k，general-purpose 约 72k
+const W = 'ainiee-translate:worker'   // 只开 Read/Write/Edit/Bash 的插件子代理：首轮提示约 8k，general-purpose 约 72k
 const TRANS = {
   type: 'object',
   properties: { group: { type: 'string' }, segments: { type: 'number' }, newterms: { type: 'number' },

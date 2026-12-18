@@ -4,7 +4,8 @@
 // 用法：主控先跑（命令见 adversarial_review.md §0–0.6）
 //   batch split --stage review --prefix g …；review rules g1 …；review blind g1 …；review coverage g1 … --todo
 //   并把 review_prompts.md 里五个角色的 prompt 填好占位（{N} 保留），写成 <REV>/prompts/{blind,pair,reviewer,challenger,consistency}.md
-//   consistency.md 里读的 inventory.json 由本脚本在 Consistency 前生成（--range 用 args.range）。
+//   没有单独的机械步骤 agent：hints/coverage、pre/segs 由 Reviewer/Challenger 第 0 步的 `review bundle` 完成，
+//   inventory 由 Consistency auditor 第 0 步运行（--range 用 args.range）。
 // 然后 Workflow({ scriptPath: <本文件的副本>, args: { proj: "/abs/proj", pfx: "PYTHONPATH=… python", rev: "/abs/proj/work/review",
 //                 groups: ["g1","g2",…], range: "1-2081", model: "opus" } })
 // 返回各组状态；review log / stats / final / batch apply / merge / pick 仍由主控执行（只有主控写 cache.json）。
@@ -18,19 +19,22 @@ const { proj, pfx, rev, groups, range, model } = args
 // q()：拼进 shell 命令的路径一律经它加单引号（工程目录常带空格，如 ~/Desktop/Star Trek）。tests/test_workflow_templates.py 会拦裸路径。
 const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`
 const cache = q(`${proj}/work/cache.json`)
-const W = 'ainiee-translate:worker'   // 只开 Read/Write/Bash 的插件子代理：首轮提示约 8k，general-purpose 约 72k
+const W = 'ainiee-translate:worker'   // 只开 Read/Write/Edit/Bash 的插件子代理：首轮提示约 8k，general-purpose 约 72k
 const M = model || 'opus'
-const RUN = { type: 'object', properties: { ok: { type: 'boolean' }, tail: { type: 'string' } }, required: ['ok'] }
 
 const role = (r, g, extra) => agent(
   `读 ${rev}/prompts/${r}.md 并严格照做。你负责的组 {N} = ${g}。${extra || ''}`,
-  { label: `${r}:${g}`, phase: r === 'blind' || r === 'pair' ? 'Read' : r === 'challenger' ? 'Challenge' : 'Review', agentType: W, model: M })
+  { label: `${r}:${g}`, phase: r === 'blind' || r === 'pair' ? 'Read' : 'Consistency', agentType: W, model: M })
 
-// 机械步骤交给最便宜的 worker：只跑命令、回报退出码和最后几行，不改文件。
-const sh = (label, phase, cmds) => agent(
-  `依次运行下面的命令，不改任何文件。全部退出码为 0 时 ok=true；tail 放最后一条失败命令（或最后一条命令）输出的末 15 行。\n` +
-  cmds.map(c => `${pfx} -m ainiee_translate.${c}`).join('\n'),
-  { label, phase, schema: RUN, agentType: W, model: 'haiku', effort: 'low' })
+// Reviewer / Challenger：第 0 步跑 `review bundle`——它先做原来交给 Haiku 的机械步骤（reviewer：hints + coverage；
+// challenger：pre + segs --mode slim，只写本组自己的文件），再把角色 prompt、分类清单、规则、红线、输入拼成 1–3 个文件。
+// agent 一轮并行读完、一次 Write、跑 check 到 OK。ENT 实测旧流程 Reviewer 平均 14.8 轮、Challenger 12 轮（逐个文件 Bash python 读）。
+const bundled = (r, g) => agent(
+  `第 0 步运行下面这条命令。它打印 BUNDLE 及 1–3 个文件路径：在同一条消息里并行 Read 这些文件，之后不再读别的文件，` +
+  `照其中「任务」与「交付」执行（产出用一次 Write 写出，再跑交付里的检查命令到 OK）。` +
+  (r === 'challenger' ? `若打印的是 NOTHING_TO_CHALLENGE，什么都不做，直接回报「无需 Challenger」。` : '') +
+  `\n${pfx} -m ainiee_translate.review bundle ${cache} ${g} --role ${r} --dir ${q(rev)}`,
+  { label: `${r}:${g}`, phase: r === 'reviewer' ? 'Review' : 'Challenge', agentType: W, model: M })
 
 // 先让一个同模型的 worker 把共用前缀写进 prompt 缓存，后面整波并发的 agent 才能命中；同时发出的话一个也命中不了。
 await agent('只回复 ok。', { label: 'warm-cache', phase: 'Read', agentType: W, model: M, effort: 'low' })
@@ -40,26 +44,14 @@ const results = await pipeline(
   groups,
   // 盲读与对读互不依赖，同组并行
   g => parallel([() => role('blind', g), () => role('pair', g)]),
-  async (_, g) => {
-    const r = await sh(`hints+coverage:${g}`, 'Read',
-      [`review hints ${cache} ${q(`${rev}/flags_${g}.jsonl`)}`, `review coverage ${cache} ${g}`])
-    if (!r || !r.ok) log(`${g}: hints/coverage 未过（${r ? r.tail.slice(-200) : '无结果'}），Reviewer 照常跑，主控事后补对读`)
-    return r
-  },
-  (_, g) => role('reviewer', g),
-  async (_, g) => {
-    const r = await sh(`gate:${g}`, 'Review',
-      [`review pre ${cache} ${q(`${rev}/findings_${g}.jsonl`)}`, `review segs --mode slim ${cache} ${q(`${rev}/findings_${g}.pre.jsonl`)}`])
-    if (!r || !r.ok) throw new Error(`${g}: gate failed ${r ? r.tail.slice(-300) : ''}`)
-    return r
-  },
-  (_, g) => role('challenger', g),
+  (_, g) => bundled('reviewer', g),
+  (_, g) => bundled('challenger', g),
   (out, g) => ({ group: g, done: out !== null }),
 )
 
 phase('Consistency')
-const inv = await sh('inventory', 'Consistency', [`review inventory ${cache} --range ${range}`])
-const consistency = inv && inv.ok ? await role('consistency', 'D') : null
+const consistency = await role('consistency', 'D',
+  `开始前先运行这条命令生成 inventory.json：\n${pfx} -m ainiee_translate.review inventory ${cache} --range ${range} --dir ${q(rev)}`)
 if (!consistency) log('Consistency auditor 没跑成，主控单独补')
 
 const done = results.filter(r => r && r.done).map(r => r.group)
