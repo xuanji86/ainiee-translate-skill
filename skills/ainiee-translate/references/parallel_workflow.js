@@ -14,6 +14,8 @@ export const meta = {
 }
 
 const { proj, pfx, groups, model } = args
+// q()：拼进 shell 命令的路径一律经它加单引号（工程目录常带空格，如 ~/Desktop/Star Trek）。tests/test_workflow_templates.py 会拦裸路径。
+const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`
 const par = `${proj}/work/par`
 const W = 'ainiee-translate:worker'   // 只开 Read/Write/Bash 的插件子代理：首轮提示约 8k，general-purpose 约 72k
 const TRANS = {
@@ -36,7 +38,7 @@ const translatePrompt = (g, note) =>
 
 const checkPrompt = g =>
   `只跑这一条命令并据输出返回结果，不改任何文件：\n` +
-  `${pfx} -m ainiee_translate.batch validate ${par}/grp_${g}_src.json ${par}/trans_${g}.jsonl --cache ${proj}/work/cache.json\n` +
+  `${pfx} -m ainiee_translate.batch validate ${q(`${par}/grp_${g}_src.json`)} ${q(`${par}/trans_${g}.jsonl`)} --cache ${q(`${proj}/work/cache.json`)}\n` +
   `返回 StructuredOutput：group="${g}"、ok（退出码 0）、hard（hard 里每项的 kind，segment 类附段号）。`
 
 phase('Translate')
