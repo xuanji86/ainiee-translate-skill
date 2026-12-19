@@ -115,6 +115,13 @@ def group_of(path: str) -> str:
     return m.group(1)
 
 
+def _group_file(paths: "Paths", arg: str, pattern: str) -> str:
+    """A bare group id ("cx-b1", like rules/final take) -> that group's file in this run; a path stays."""
+    if os.sep in arg or arg.endswith((".jsonl", ".json")):
+        return arg
+    return paths.f(pattern.format(arg))
+
+
 class Paths:
     """<cache dir>/review is the root (config.json, EXAMPLES.md, prompts — shared by every run);
     with `run`, a pass's files live in <root>/<run>/ so a second pass never collides with the first."""
@@ -1663,8 +1670,9 @@ def main(argv=None):
         locked = a.locked or os.path.join(os.path.dirname(os.path.abspath(a.cache)), "glossary.locked.json")
         inventory(paths, lo, hi, locked, a.min_count, a.max_terms)
     elif a.cmd == "pre":
-        pre(paths, rules, a.files)
+        pre(paths, rules, [_group_file(paths, f, "findings_{}.jsonl") for f in a.files])
     elif a.cmd == "segs":
+        a.files = [_group_file(paths, f, "findings_{}.pre.jsonl") for f in a.files]
         if a.mode and a.tier and a.mode != "tier":
             ap.error("--tier conflicts with --mode " + a.mode)
         segs_for(paths, a.files, a.tier, a.min_sev, a.sample, a.mode)

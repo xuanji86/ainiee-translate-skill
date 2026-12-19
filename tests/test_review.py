@@ -673,3 +673,19 @@ def test_inventory_with_a_glossary_larger_than_the_regex_cache(tmp_path, make_pr
     inv = review.inventory(paths, 1, 3, locked, min_count=1)
     by = {t["src"]: t["segments"] for t in inv["terms"]}
     assert by["four"] == [2] and "ve" not in by and not any(k.startswith("filler") for k in by)   # whole words only
+
+
+def test_segs_and_pre_accept_group_name(tmp_path, make_project, capsys):
+    # like rules/final, `segs` (and `pre`) take a bare group id, not only the findings file path
+    cache = _project_dir(tmp_path, make_project)
+    paths = review.Paths(cache)
+    os.makedirs(paths.groups)
+    batch.main(["split", cache, "--stage", "review", "--prefix", "cx-b", "--target", "10",
+                "--out-dir", paths.groups, "--context", "0"])
+    review.write_jsonl(paths.f("findings_cx-b1.jsonl"), [
+        {"id": "cx-b1-001", "text_index": 1, "category": "B", "severity": 2, "offending": "二", "proposed": "贰",
+         "reason": "r"}])
+    assert review.main(["pre", cache, "cx-b1"]) == 0
+    assert [f["id"] for f in review.read_jsonl(paths.f("findings_cx-b1.pre.jsonl"))] == ["cx-b1-001"]
+    assert review.main(["segs", cache, "cx-b1"]) == 0
+    assert [f["id"] for f in review.read_jsonl(paths.f("challenge_cx-b1.jsonl"))] == ["cx-b1-001"]

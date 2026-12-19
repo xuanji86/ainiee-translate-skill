@@ -14,6 +14,7 @@ is the profile. `load` picks the profile whose names match the source epub's dc:
 --author) and copies it to work/AUTHOR_STYLE.md, which bundles and reviewers then read.
 """
 import argparse
+import html
 import json
 import os
 import re
@@ -170,7 +171,10 @@ def epub_creators(path: str) -> list[str]:
             opf = z.read(re.search(r'full-path="([^"]+)"', c).group(1)).decode("utf-8", "ignore")
     except (OSError, KeyError, AttributeError, zipfile.BadZipFile):
         return []
-    return [re.sub(r"\s+", " ", t).strip(" ;,") for t in re.findall(r"<dc:creator[^>]*>([^<]+)</dc:creator>", opf)]
+    # XML text ("Martin &amp; Mangels"), one element may hold several co-authors
+    return [n for t in re.findall(r"<dc:creator[^>]*>([^<]+)</dc:creator>", opf)
+            for n in (re.sub(r"\s+", " ", x).strip(" ;,")
+                      for x in re.split(r"\s*(?:&|,|\band\b)\s*", html.unescape(t))) if n]
 
 
 def _source_epub(work: str) -> str | None:
