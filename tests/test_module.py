@@ -168,3 +168,13 @@ def test_load_resolves_relative_input_path_from_an_ancestor(home, tmp_path):
     wdir.mkdir(parents=True)
     (wdir / "cache.json").write_text(json.dumps({"input_path": "ENG/b.epub"}), encoding="utf-8")   # parsed from tmp_path
     assert module.load_module("st", str(tmp_path / "books" / "t1"))["author"] == "martin-mangels"
+
+
+def test_epub_creator_entities_and_coauthors_split(home, tmp_path):
+    # dc:creator is XML text: "&amp;" must be unescaped and co-authors split, or nothing matches
+    _author_module()
+    ep = _epub(tmp_path / "b.epub", ["Michael A. Martin &amp; Andy Mangels"])
+    assert module.epub_creators(ep) == ["Michael A. Martin", "Andy Mangels"]
+    assert module.load_module("st", str(_project(tmp_path, ep)))["author"] == "martin-mangels"
+    ep2 = _epub(tmp_path / "c.epub", ["A. One, B. Two and C. Three"])
+    assert module.epub_creators(ep2) == ["A. One", "B. Two", "C. Three"]
