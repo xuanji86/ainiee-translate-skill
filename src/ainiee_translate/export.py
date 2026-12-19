@@ -1,7 +1,8 @@
 """Export a translated CacheProject to output files.
 
-Self-contained by default (vendored writers via io_dispatch). For formats not
-shipped natively (e.g. PDF / Office), set AINIEE_REPO to fall back to AiNiee."""
+Self-contained by default (vendored writers via io_dispatch; a PDF project is written as a
+reflowed epub). Every exported epub also gets .md / .txt copies (--plain). For formats not
+shipped natively (Windows Office conversions), set AINIEE_REPO to fall back to AiNiee."""
 import argparse
 import os
 import sys
@@ -19,7 +20,7 @@ def export_project(project, output_path: str, input_path: str, config: dict | No
     """-> storage paths that were NOT exported (no writer for their format)."""
     config = config or DEFAULT_CONFIG
     exts = {Path(sp).suffix.lstrip(".").lower() for sp in project.files}
-    if not exts <= set(io_dispatch.EXT_CANDIDATES) and os.environ.get("AINIEE_REPO"):
+    if not exts <= set(io_dispatch.EXT_CANDIDATES) | {"pdf"} and os.environ.get("AINIEE_REPO"):
         _export_via_ainiee(project, output_path, input_path, config)   # PDF/Office/etc.
         return []
     return io_dispatch.export_project(project, output_path, input_path, config)
@@ -28,7 +29,7 @@ def export_project(project, output_path: str, input_path: str, config: dict | No
 def report_skipped(skipped: list[str], output_path: str) -> int:
     if skipped:
         print(f"export incomplete: {len(skipped)} file(s) have no writer and were NOT exported "
-              f"(PDF/Office need AINIEE_REPO): {skipped[:10]}", file=sys.stderr)
+              f"(Office conversions need AINIEE_REPO): {skipped[:10]}", file=sys.stderr)
         return 1
     print(f"exported -> {output_path}")
     return 0
@@ -65,22 +66,46 @@ def main(argv=None):
     ap.add_argument("--title")
     ap.add_argument("--name", help="deliverable file name (no extension); default: <source>_translated")
     ap.add_argument("--deliver", help="also copy the finalized epub here (e.g. the CHN folder)")
+    ap.add_argument("--plain", default="md,txt",
+                    help="also write each exported epub as these text formats: md, txt, or none (default md,txt)")
     a = ap.parse_args(argv)
+    from . import plain_export
+    try:
+        plain = plain_export.parse_formats(a.plain)
+    except ValueError as e:
+        ap.error(str(e))
     proj = cache_io.load_cache(a.cache)
     pending = [it.text_index for it in cache_io.iter_untranslated(proj)]
     if pending:
         print(f"warning: {len(pending)} untranslated segment(s) stay in the source language: {pending[:20]}")
-    rc = report_skipped(export_project(proj, a.output, a.input), a.output)
-    if rc or not a.finalize:
-        return rc
     from . import finalize
-    stem = Path(a.input).stem
-    raw = os.path.join(a.output, f"{stem}{DEFAULT_CONFIG['translated_suffix']}.epub")
-    if not os.path.exists(raw):
-        ap.error(f"--finalize: no exported epub at {raw}")
-    cfg = finalize.load_config(a.cache, {"title": a.title, "name": a.name, "deliver": a.deliver})
-    out = os.path.join(a.output, f"{cfg['name']}.epub") if cfg.get("name") else raw
-    print(json.dumps(finalize.finalize(raw, out, a.cache, cfg, allow_partial=a.allow_partial), ensure_ascii=False))
+    cfg = finalize.load_config(a.cache, {"title": a.title, "name": a.name, "deliver": a.deliver}) \
+        if a.finalize else {}
+    rc = report_skipped(export_project(proj, a.output, a.input,
+                                       {**DEFAULT_CONFIG, "title": cfg.get("title"),
+                                        "language": cfg.get("language", "zh-CN")}), a.output)
+    if rc:
+        return rc
+    epubs = [os.path.join(a.output, io_dispatch._with_suffix(sp[:-4] + ".epub" if sp.lower().endswith(".pdf") else sp,
+                                                          DEFAULT_CONFIG["translated_suffix"]))
+             for sp in proj.files if sp.lower().endswith((".epub", ".pdf"))]
+    rep = None
+    if a.finalize:
+        stem = Path(a.input).stem
+        raw = os.path.join(a.output, f"{stem}{DEFAULT_CONFIG['translated_suffix']}.epub")
+        if not os.path.exists(raw):
+            ap.error(f"--finalize: no exported epub at {raw}")
+        out = os.path.join(a.output, f"{cfg['name']}.epub") if cfg.get("name") else raw
+        rep = finalize.finalize(raw, out, a.cache, cfg, allow_partial=a.allow_partial)
+        epubs = [out if e == raw else e for e in epubs]
+    written = [w for e in epubs if plain and os.path.exists(e) for w in plain_export.export(e, plain)]
+    if rep is not None:              # the report stays the last stdout line
+        if written:
+            rep["plain"] = written
+        print(json.dumps(rep, ensure_ascii=False))
+    else:
+        for w in written:
+            print(f"exported -> {w}")
     return 0
 
 

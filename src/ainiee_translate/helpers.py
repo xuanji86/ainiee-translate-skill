@@ -54,3 +54,29 @@ def latin_boundary_search(term: str, text: str):
 
 def has_cjk(text: str) -> bool:
     return bool(_CJK.search(text or ""))
+
+
+# ------------------------------------------------------------ glossary names ----
+def character_names(c: dict, recognition: bool = True) -> list[str]:
+    """Every source form that names this character: canonical, render, `aliases` (accepted —
+    may appear in the translation) and, with `recognition`, `recognition_only` (recognized in the
+    source but never to be written: the translation uses `render` instead)."""
+    names = [c.get("canonical"), c.get("render")] + list(c.get("aliases") or [])
+    if recognition:
+        names += list(c.get("recognition_only") or [])
+    return [n for n in dict.fromkeys(names) if n]
+
+
+def term_sources(t: dict) -> list[str]:
+    """`src` plus the term's `aliases` (other source spellings that take the same `dst`)."""
+    return [s for s in dict.fromkeys([t.get("src")] + list(t.get("aliases") or [])) if s]
+
+
+def slug_id(prefix: str, text: str, taken: set) -> str:
+    """Stable glossary id `<prefix>.<slug>`, unique within `taken` (which it extends)."""
+    base = re.sub(r"[^a-z0-9]+", "-", normalize_apostrophes(text or "").lower()).strip("-") or "x"
+    cand, n = f"{prefix}.{base}", 2
+    while cand in taken:
+        cand, n = f"{prefix}.{base}-{n}", n + 1
+    taken.add(cand)
+    return cand

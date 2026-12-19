@@ -18,7 +18,7 @@ import sys
 
 from . import glossary_seed, glossary_clean
 from .glossary_clean import _HON_BARE
-from .helpers import normalize_apostrophes, backup_file
+from .helpers import normalize_apostrophes, backup_file, character_names, term_sources, slug_id
 from .verify import split_dst
 
 
@@ -39,11 +39,27 @@ def _annotate_terms(terms: list[dict]) -> list[dict]:
 
 
 def build_locked(seed: dict) -> dict:
-    return {
+    locked = {
         "characters": glossary_clean.clean_characters(seed.get("characters", [])),
         "terms": _annotate_terms(seed.get("terms", [])),
         "non_translate": seed.get("non_translate", []),
     }
+    assign_ids(locked)
+    return locked
+
+
+def assign_ids(locked: dict) -> int:
+    """Give every character/term without one a stable `id` (`c.<slug>` / `t.<slug>`); existing ids
+    are kept. Reviews and decisions can then point at an entry even after its src or dst changes.
+    -> how many were added."""
+    taken = {e["id"] for g in ("characters", "terms") for e in locked.get(g, []) or [] if e.get("id")}
+    n = 0
+    for group, prefix, key in (("characters", "c", "canonical"), ("terms", "t", "src")):
+        for e in locked.get(group, []) or []:
+            if not e.get("id"):
+                e["id"] = slug_id(prefix, e.get(key) or e.get("render") or "", taken)
+                n += 1
+    return n
 
 
 def write_locked(locked: dict, path: str) -> None:
@@ -71,9 +87,9 @@ def filter_locked(locked: dict, texts: list[str]) -> dict:
     corpus = normalize_apostrophes("\n".join(texts)).lower()
     chars = [c for c in locked.get("characters", [])
              if any(_present(n, corpus)
-                    for n in [c.get("canonical"), c.get("render")] + list(c.get("aliases") or []) if n)]
+                    for n in character_names(c))]
     terms = [t for t in locked.get("terms", [])   # a lower-case (common-noun) src matches its plural, as in verify
-             if _present(t.get("src", ""), corpus, plural=(t.get("src") or "") == (t.get("src") or "").lower())]
+             if any(_present(s, corpus, plural=s == s.lower()) for s in term_sources(t))]
     return {
         "characters": chars,
         "terms": terms,
@@ -111,6 +127,7 @@ def lint_locked(locked: dict) -> list[dict]:
             toks = normalize_apostrophes(n or "").split()
             if len(toks) >= 2 and " ".join(t.lower() for t in toks[1:]) == canon_l:
                 lead_count.setdefault(toks[0].lower(), set()).add(canon_l)
+    notes = {c.get("canonical") or c.get("render") or "": (c.get("note") or "").strip() for c in chars}
     for c in chars:
         canon = c.get("canonical") or c.get("render") or ""
         if not (c.get("render") or "").strip():
@@ -134,7 +151,17 @@ def lint_locked(locked: dict) -> list[dict]:
                                "hint": "verify demands aliases verbatim; a title that gets translated "
                                        "makes this alias false-positive on every hit"})
             key = normalize_apostrophes(n).lower()
-            if key in owner and owner[key] != canon:
+            if key in owner and owner[key] != canon and not (notes.get(owner[key]) and (c.get("note") or "").strip()):
+                issues.append({"kind": "alias_collides", "alias": n, "characters": [owner[key], canon],
+                               "hint": "two people share this form: if that is right, give both a `note` "
+                                       "that tells them apart; otherwise drop the wrong alias"})
+            owner.setdefault(key, canon)
+        accepted = {normalize_apostrophes(n).lower() for n in [c.get("canonical"), render] + list(c.get("aliases") or []) if n}
+        for n in c.get("recognition_only") or []:
+            key = normalize_apostrophes(n).lower()
+            if key in accepted:
+                issues.append({"kind": "recognition_only_also_accepted", "character": canon, "alias": n})
+            elif key in owner and owner[key] != canon and not (notes.get(owner[key]) and (c.get("note") or "").strip()):
                 issues.append({"kind": "alias_collides", "alias": n, "characters": [owner[key], canon]})
             owner.setdefault(key, canon)
     by_last: dict[str, list[str]] = {}
@@ -146,17 +173,26 @@ def lint_locked(locked: dict) -> list[dict]:
         if len(cs) > 1:
             issues.append({"kind": "shared_surname", "surname": last, "characters": cs,
                            "hint": "check no alias was merged across these people"})
-    seen: dict[str, str] = {}
+    by_src: dict[str, list[dict]] = {}
     for t in terms:
         src = normalize_apostrophes(t.get("src") or "").lower().strip()
         if not src:
             issues.append({"kind": "term_missing_src", "term": t})
             continue
-        if src in seen:
-            issues.append({"kind": "duplicate_term", "src": t.get("src"), "dst": [seen[src], t.get("dst")]})
-        seen.setdefault(src, t.get("dst"))
+        for s in term_sources(t):
+            by_src.setdefault(normalize_apostrophes(s).lower().strip(), []).append(t)
         if not (t.get("dst") or "").strip() and not t.get("keep_source"):
             issues.append({"kind": "term_missing_dst", "src": t.get("src")})
+    for src, ts in by_src.items():   # homonyms are fine when each entry says which sense it is
+        if len(ts) > 1 and not all((t.get("note") or "").strip() for t in ts):
+            issues.append({"kind": "duplicate_term", "src": ts[0].get("src"), "dst": [t.get("dst") for t in ts],
+                           "hint": "if these are different senses, give each a `note` that tells them apart; "
+                                   "otherwise keep one entry"})
+    ids: dict[str, int] = {}
+    for e in chars + terms:
+        if e.get("id"):
+            ids[e["id"]] = ids.get(e["id"], 0) + 1
+    issues += [{"kind": "duplicate_id", "id": i, "count": n} for i, n in ids.items() if n > 1]
     return issues
 
 
@@ -195,7 +231,7 @@ def _table_renderings(locked: dict) -> dict[str, dict[str, str]]:
     its `dst` (each "a/b" alternative) or is kept verbatim (keep_source / no dst)."""
     out: dict[str, dict[str, str]] = {}
     for c in locked.get("characters", []) or []:
-        for n in [c.get("canonical"), c.get("render")] + list(c.get("aliases") or []):
+        for n in character_names(c):
             if n:
                 out.setdefault(_src_key(n), {})[""] = n
     for t in locked.get("terms", []) or []:
@@ -241,8 +277,9 @@ def merge_newterms(locked: dict, names: list, category: str = "new") -> tuple[li
             continue
         known.add(k)
         keep = normalize_apostrophes(dst) == normalize_apostrophes(src)
+        taken = {e["id"] for g in ("characters", "terms") for e in locked.get(g, []) or [] if e.get("id")}
         locked.setdefault("terms", []).append(
-            {"src": src, "dst": dst, "keep_source": keep, "category": category,
+            {"id": slug_id("t", src, taken), "src": src, "dst": dst, "keep_source": keep, "category": category,
              "note": "auto: " + ("kept verbatim" if keep else "rendering chosen") + " by a parallel agent; review"})
         added.append(src if keep else f"{src} -> {dst}")
     return added, skipped
@@ -268,6 +305,10 @@ def main(argv=None):
 
     l = sub.add_parser("lint", help="structural problems in a locked table")
     l.add_argument("--locked", required=True)
+
+    i = sub.add_parser("ids", help="give entries without one a stable id (c.<slug> / t.<slug>)")
+    i.add_argument("--locked", required=True)
+    i.add_argument("--apply", action="store_true", help="write (default: preview)")
 
     m = sub.add_parser("merge-newterms", help="fold newterms_*.txt into the table as keep_source terms")
     m.add_argument("--locked", required=True)
@@ -295,6 +336,16 @@ def main(argv=None):
         print(json.dumps(issues, ensure_ascii=False, indent=1))
         sys.stderr.write(f"{len(issues)} issue(s)\n")
         return 1 if issues else 0
+    elif a.cmd == "ids":
+        locked = load_locked(a.locked)
+        n = assign_ids(locked)
+        print(f"{n} id(s) to add")
+        if a.apply and n:
+            backup_file(a.locked)
+            write_locked(locked, a.locked)
+            print(f"written -> {a.locked}")
+        elif n:
+            print("(preview; add --apply to write)")
     elif a.cmd == "merge-newterms":
         locked = load_locked(a.locked)
         per_file = {}

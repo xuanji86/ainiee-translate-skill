@@ -344,12 +344,17 @@ def glossary_tsv(locked: dict) -> str:
         names = [c.get("render", "")] + list(c.get("aliases") or [])
         n = [x for x in dict.fromkeys(names) if x]
         if n:
-            L.append(f"{n[0]}\t=" + (f"\t(also: {', '.join(n[1:])})" if len(n) > 1 else ""))
+            L.append(f"{n[0]}\t=" + (f"\t(also: {', '.join(n[1:])})" if len(n) > 1 else "")
+                     + (f"\t(note: {c['note']})" if c.get("note") else ""))
+        for r in c.get("recognition_only") or []:     # source form the translation must not keep
+            if r and n:
+                L.append(f"{r}\t{n[0]}\t(recognize only: write {n[0]})")
     for t in locked.get("terms", []):
         if not t.get("src"):
             continue
         dst = "=" if t.get("keep_source") or not t.get("dst") else t["dst"]
-        L.append(f"{t['src']}\t{dst}")
+        for s in [t["src"]] + list(t.get("aliases") or []):
+            L.append(f"{s}\t{dst}" + (f"\t(note: {t['note']})" if t.get("note") else ""))
     return "\n".join(L)
 
 

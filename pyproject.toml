@@ -14,6 +14,7 @@ dependencies = [
     "polib",            # po (gettext)
     "python-pptx",      # pptx
     "chardet",          # optional encoding sniff (txt/srt/...); graceful if absent
+    "pymupdf",          # pdf (text layer); scanned PDFs go through MinerU, installed separately
 ]
 
 [tool.pytest.ini_options]

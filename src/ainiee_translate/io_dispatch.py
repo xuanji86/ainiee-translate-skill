@@ -11,6 +11,7 @@ each reader's content check (can_read(fast=False)), most-specific first.
 """
 import argparse
 import fnmatch
+import sys
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -107,7 +108,8 @@ def _generate_project_name(project) -> None:
         project.project_name = "&&".join(Path(f.storage_path).stem[:5] for f in files[:4])
 
 
-def parse_input(input_path: str, project_type: str = "AutoType", exclude_rule: str = "") -> CacheProject:
+def parse_input(input_path: str, project_type: str = "AutoType", exclude_rule: str = "",
+                pdf_backend: str = "pymupdf", mineru_dir: str | None = None) -> CacheProject:
     root = Path(input_path)
     project = CacheProject()
     project.project_id = uuid.uuid4().hex
@@ -127,20 +129,31 @@ def parse_input(input_path: str, project_type: str = "AutoType", exclude_rule: s
     for fp in files:
         if any(fnmatch.fnmatch(fp.name, r) for r in excludes):
             continue
-        reader = _pick_reader(fp, base, project_type)
-        if reader is None:
-            continue
-        cache_file = reader.read_source_file(fp)            # pre + on_read + (no-op) post
+        if fp.suffix.lower() == ".pdf" and project_type in ("AutoType", "Pdf"):
+            from . import pdf_read
+            try:
+                cache_file, ptype = pdf_read.read_pdf(fp, pdf_backend, mineru_dir), "Pdf"
+            except pdf_read.ScannedPDF:
+                raise
+            except Exception as e:                                # damaged / not really a PDF
+                print(f"skipped {fp.name}: cannot read PDF ({e})", file=sys.stderr)
+                continue
+        else:
+            reader = _pick_reader(fp, base, project_type)
+            if reader is None:
+                continue
+            cache_file = reader.read_source_file(fp)            # pre + on_read + (no-op) post
+            ptype = reader.get_project_type()
         if not cache_file or not cache_file.items:
             continue
         cache_file.storage_path = str(fp.relative_to(base))
-        cache_file.file_project_type = reader.get_project_type()
+        cache_file.file_project_type = ptype
         for item in cache_file.items:
             item.text_index = text_index
             item.model = "none"
             text_index += 1
         project.add_file(cache_file)
-        types_seen.add(reader.get_project_type())
+        types_seen.add(ptype)
 
     if project_type != "AutoType":
         project.project_type = project_type
@@ -180,6 +193,14 @@ def export_project(project, output_path: str, input_path: str, config: dict | No
 
     skipped = []
     for storage_path, cache_file in project.files.items():
+        if getattr(cache_file, "file_project_type", None) == "Pdf" or storage_path.lower().endswith(".pdf"):
+            from . import pdf_export
+            src = source_dir / storage_path
+            meta = pdf_export.pdf_metadata(str(src))
+            pdf_export.write_epub(cache_file, out_root / _with_suffix(storage_path[:-4] + ".epub", translated_suffix),
+                                  str(src), title=config.get("title") or meta.get("title") or None,
+                                  author=meta.get("author") or "", lang=config.get("language", "zh-CN"))
+            continue
         ptype = _writer_type_for(cache_file, storage_path)
         if ptype is None:
             skipped.append(storage_path)
@@ -209,6 +230,8 @@ def main(argv=None):
     p.add_argument("--exclude", default="")
     p.add_argument("--out", default="cache.json")
     p.add_argument("--force", action="store_true", help="replace an --out cache that already has translations")
+    p.add_argument("--pdf-backend", choices=["pymupdf", "mineru"], default="pymupdf")
+    p.add_argument("--mineru-dir")
     e = sub.add_parser("export")
     e.add_argument("--cache", required=True)
     e.add_argument("--output", required=True)
@@ -216,7 +239,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "parse":
         from .parse import save_parsed
-        return save_parsed(parse_input(a.input, a.type, a.exclude), a.out, a.force)
+        return save_parsed(parse_input(a.input, a.type, a.exclude, a.pdf_backend, a.mineru_dir), a.out, a.force)
     from .export import report_skipped
     return report_skipped(export_project(cache_io.load_cache(a.cache), a.output, a.input), a.output)
 

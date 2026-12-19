@@ -5,7 +5,7 @@
 **Agent 原生的长篇翻译管线** —— 让编码 agent 本身当翻译引擎，端到端译完一本书。
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.23.0-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
+[![Version](https://img.shields.io/badge/version-1.24.0-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
 [![Python](https://img.shields.io/badge/python-%E2%89%A53.12-blue.svg)](pyproject.toml)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2.svg)](https://claude.com/claude-code)
 [![Codex](https://img.shields.io/badge/Codex-compatible-333.svg)](skills/ainiee-translate/references/codex-tools.md)
@@ -39,7 +39,7 @@
 ```bash
 python3 -m venv ~/.venvs/ainiee-translate
 ~/.venvs/ainiee-translate/bin/pip install \
-  msgspec beautifulsoup4 lxml rich openpyxl polib python-pptx chardet
+  msgspec beautifulsoup4 lxml rich openpyxl polib python-pptx chardet pymupdf
 ```
 
 **2. 设 `AINIEE_PY`**（写进 shell profile，或 Claude Code `~/.claude/settings.json` 的 `env`）
@@ -57,8 +57,9 @@ export AINIEE_PY=~/.venvs/ainiee-translate/bin/python
 
 更新：`/plugin marketplace update ainiee-translate` 后 `/reload-plugins`。
 
-自带 15 种格式：`epub` `txt` `md` `docx` `xlsx` `pptx` `csv` `srt` `vtt` `ass` `lrc` `po` `json` `rpy` `trans`。
-仅 **PDF 与 Windows Office 转换**未自包含——需要时设 `AINIEE_REPO` 回退到一份 AiNiee checkout。
+自带 16 种格式：`epub` `pdf` `txt` `md` `docx` `xlsx` `pptx` `csv` `srt` `vtt` `ass` `lrc` `po` `json` `rpy` `trans`。
+PDF 用 PyMuPDF 读文字层、重排成段（扫描件/公式书导入 MinerU 结果），导出为重排 EPUB；epub 与 PDF 项目导出时同时出 `.md` / `.txt`。详见 [`references/pdf_workflow.md`](skills/ainiee-translate/references/pdf_workflow.md)。
+仅 **Windows Office 转换**未自包含——需要时设 `AINIEE_REPO` 回退到一份 AiNiee checkout。
 
 ### 其他安装方式
 
@@ -79,7 +80,8 @@ Codex 的工具名对照（Bash→shell、Task→spawn_agent…）与多 agent �
 | 变量 | 说明 |
 |---|---|
 | `AINIEE_PY` | **必需**。上面 venv 的 python，斜杠命令用它跑脚本 |
-| `AINIEE_REPO` | 可选。AiNiee checkout 路径，仅 PDF / Windows Office 回退时用 |
+| `AINIEE_REPO` | 可选。AiNiee checkout 路径，仅 Windows Office 回退时用 |
+| `AINIEE_MINERU_CMD` | 可选。`parse --pdf-backend mineru` 未给 `--mineru-dir` 时运行的 MinerU 命令，默认 `mineru` |
 | `AINIEE_TRANSLATE_HOME` | 模块与进度行的根目录，默认 `~/.ainiee-translate` |
 | `AINIEE_BACKUP_KEEP` | 每个文件保留的时间戳备份数，默认 `10`，`0` = 不清理 |
 | `AINIEE_CACHE_DIR` | `project list/import --ainiee` 扫描的 AiNiee ProjectCache 目录 |

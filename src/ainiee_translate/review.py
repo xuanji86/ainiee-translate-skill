@@ -72,6 +72,7 @@ import os
 import re
 
 from . import audit, cache_io, state, verify
+from .helpers import character_names
 
 LATIN = re.compile(r"[A-Za-z][A-Za-z’'\-]*")
 HAN = re.compile(r"[一-鿿]")
@@ -1361,7 +1362,7 @@ def inventory(paths: Paths, lo: int, hi: int, locked: str | None, min_count: int
         with open(locked, encoding="utf-8") as f:
             gl = json.load(f)
     chars = gl.get("characters", [])
-    names = {c["canonical"] for c in chars} | {al for c in chars for al in c.get("aliases", [])} | \
+    names = {c["canonical"] for c in chars} | {al for c in chars for al in character_names(c)} | \
             {w for c in chars for w in c["canonical"].split()}
     gl_src = {t["src"] for t in gl.get("terms", []) if t.get("src")} - names
     lower_seen = set()

@@ -28,7 +28,7 @@ SCOPE / KNOWN LIMITS (read before trusting a clean run — see SKILL.md 步骤 7
 import re
 import sys
 
-from .helpers import latin_boundary_search, normalize_apostrophes
+from .helpers import latin_boundary_search, normalize_apostrophes, term_sources
 
 #: Statuses whose text is considered final/exportable and worth checking.
 #: 1 = TRANSLATED, 2 = POLISHED (polished text overwrites translated_text).
@@ -81,12 +81,17 @@ def name_in_source(name: str, src: str) -> bool:
 
 def check_items(items: list[dict], locked: dict) -> list[dict]:
     issues = []
-    names = []
+    names: dict[str, str] = {}      # name found in the source -> form the translation must keep
+    discouraged: list[tuple[str, str]] = []
     for c in locked.get("characters", []):
         for n in [c.get("render", "")] + list(c.get("aliases") or []):
             if n:
-                names.append(n)
-    names = list(dict.fromkeys(names))  # de-dup, keep order
+                names.setdefault(n, n)
+        for n in c.get("recognition_only") or []:   # recognized, but the translation writes `render`
+            if n and c.get("render"):
+                names.setdefault(n, c["render"])
+                if normalize_apostrophes(n).lower() not in normalize_apostrophes(c["render"]).lower():
+                    discouraged.append((n, c["render"]))
     titles = _title_words(locked)
     terms = _term_patterns(locked)
     for it in items:
@@ -98,16 +103,21 @@ def check_items(items: list[dict], locked: dict) -> list[dict]:
             issues.append({"kind": "empty_translation", "text_index": it["text_index"],
                            "detail": "source non-empty but translation empty"})
             continue
-        for name in names:
-            if not latin_boundary_search(name, src) or latin_boundary_search(name, tgt):
+        for name, keep in names.items():
+            if not latin_boundary_search(name, src) or latin_boundary_search(keep, tgt):
                 continue
-            core = core_name(name, titles)
-            if core != name and latin_boundary_search(core, tgt):
+            core = core_name(keep, titles)
+            if core != keep and latin_boundary_search(core, tgt):
                 continue
             if not name_in_source(name, src):
                 continue
             issues.append({"kind": "name_not_preserved", "text_index": it["text_index"],
-                           "detail": f"{name} in source, not preserved in translation"})
+                           "detail": f"{name} in source, not preserved in translation"
+                                     + (f" (write {keep})" if keep != name else "")})
+        for form, render in discouraged:
+            if latin_boundary_search(form, tgt):
+                issues.append({"kind": "discouraged_name", "text_index": it["text_index"],
+                               "detail": f"{form} is recognition-only: write {render}"})
         for miss in term_issues(src, tgt, terms):
             issues.append({"kind": "term_missing", "text_index": it["text_index"],
                            "detail": f"{miss}: term in source, rendering not in translation"})
@@ -117,19 +127,27 @@ def check_items(items: list[dict], locked: dict) -> list[dict]:
 def _term_patterns(locked: dict) -> list[tuple[str, list[str], re.Pattern]]:
     """Glossary terms that must show up translated: (src, renderings, source pattern), longest
     first so a longer term claims its span before a shorter one inside it ("Arden of Vel" vs "Vel").
-    `dst` may list alternatives as "a/b" or "a|b". Lower-case terms match any case and plural -s."""
-    out = []
+    `dst` may list alternatives as "a/b" or "a|b". Lower-case terms match any case and plural -s.
+    A term's `aliases` are other source spellings with the same renderings. Homonyms (several entries
+    with one source form, told apart by their `note`) accept any of their renderings."""
+    by_src: dict[str, tuple[str, list[str]]] = {}
     for t in locked.get("terms", []):
-        src, dst = (t.get("src") or "").strip(), (t.get("dst") or "").strip()
-        if not src or not dst or t.get("keep_source") or str(t.get("category", "")).lower() in _VARYING:
+        dst = (t.get("dst") or "").strip()
+        if not dst or t.get("keep_source") or str(t.get("category", "")).lower() in _VARYING:
             continue
-        if normalize_apostrophes(src).lower() == normalize_apostrophes(dst).lower():
-            continue
-        body = re.escape(normalize_apostrophes(src))
+        for src in term_sources(t):
+            src = src.strip()
+            if normalize_apostrophes(src).lower() == normalize_apostrophes(dst).lower():
+                continue
+            key = normalize_apostrophes(src)
+            renders = by_src.setdefault(key, (src, []))[1]
+            renders.extend(r for r in _renderings(dst) if r not in renders)
+    out = []
+    for key, (src, renders) in by_src.items():
         common = src == src.lower()
-        pat = re.compile(rf"(?<![A-Za-z]){body}{'(?:e?s)?' if common else ''}(?![A-Za-z])",
+        pat = re.compile(rf"(?<![A-Za-z]){re.escape(key)}{'(?:e?s)?' if common else ''}(?![A-Za-z])",
                          re.IGNORECASE if common else 0)
-        out.append((src, _renderings(dst), pat))
+        out.append((src, renders, pat))
     out.sort(key=lambda x: -len(x[0]))
     return out
 
