@@ -47,7 +47,7 @@ Blind flag 93% 被 Reviewer 落成 finding，69% 的 finding 来自 flag——**
   整份裁定文件。裁定文件越长越值：纯口味病例（无英文专名）总是保留，专名裁定只给出现它的组。
 - 模型：Reviewer 用 Opus（Sonnet 召回明显低）；Challenger 只审无 flag 的少数条目后，每组负载约为原来的 1/3，可以并两组给一个实例。
   Blind Reader / Challenger 换小模型**未做基准**，要换先在人工校过的章节上 `benchmark/score`。
-- 组大小：`--target 140` 是按 Reviewer 上下文定的，别为省固定开销加大——Reviewer 的输出（builder 里的整句重写）才是大头。
+- 组大小：`--target 200`（v1.23，原 140）。小林丸号实测：每个角色开工先读的规则/词表/作者档案约 2 万 token，占审校总开销约四分之一；140→280 约省 12%，但 Reviewer 一次要写的整句重写翻倍、后半段易漏，所以折中取 200（组数少约三成）。别再往上加，除非对读台账漏条率没升。
 
 ## 精简协议（v1.16，一本试点书 1960 段 / 16 组实测）
 
@@ -58,7 +58,7 @@ Blind flag 93% 被 Reviewer 落成 finding，69% 的 finding 来自 flag——**
 | C/D 类 severity 1 默认不采用，却占 Reviewer 产出近三成 | g1–g4 共 472 条 finding，C/D sev1 **137 条（29%）** | Reviewer 只写 C sev≥2，不写 D（全书一致性审负责），`review check` 拦 C sev1 |
 | sev1 的盲读 flag 不能砍 | 对照源文后，sev1 flag 引出 **19 条 A 类 sev2 误译** | Reviewer 仍要逐条看 sev1 flag，只是不够门槛的不必写 |
 | 有 flag 的 A/B 免审会把错的改法写进书里 | g1–g2 有 flag 的 A/B 送审 **42 条，12 条被 amend**（问题是真的，改法本身有错）；按 `--tier` 它们会原样自动写回 | `--mode slim`：A/B 全部送审 |
-| 有 flag 的 C 送审意义不大 | C 类无论如何进过目表，用户会看 | 有 flag 的 C 自动 accept，无 flag 的 C 仍送审 |
+| 有 flag 的 C 送审意义不大（v1.16 判断，v1.23 撤回） | 全自动流程里没人看过目表：小林丸号 703 条有 flag 的 C 未经复核进书，Codex 独立复核后有 318 条不同意原样保留 | v1.23：C 一律送审 |
 | 全书否决率 | 有 flag **0.9%**（661 条中 6），无 flag **46.1%**（152 条中 70）；无 flag 的 A sev1 82%、B sev1 83% | 无 flag 条目照旧必审 |
 | Challenger 对有 flag 的 A 类只能「核改法」不能「核问题」 | 盲读看不到原文，读着别扭 ≠ 误译成立 | 有 flag 的 **A 类**也可以以「原译没错」否决；B/C 仍只能以红线／引入新错否决 |
 | 分批派发空等 | 按波次等最慢的那个，约 **25%** 的时间在空等 | 滚动派发：保持 ~5 个在跑，完成一个补一个，一组落地就推进该组下一步 |
@@ -71,8 +71,7 @@ Blind flag 93% 被 Reviewer 落成 finding，69% 的 finding 来自 flag——**
 | `redline_waiver` / 删了词汇表定稿词的 A 类（`_force_challenge`） | 送审（waiver） |
 | `latin_change` | 送审（latin），A 类过关后仍转人工 |
 | A / B（有无 flag 都一样） | **送审**（ab） |
-| C / D 有 flag | 自动 accept（`verdicts_X.auto.jsonl`），进过目表 |
-| C / D 无 flag | 送审（unflagged） |
+| C / D（有无 flag 都一样） | **送审**（c），过关后进过目表 |
 
 旧的 `--tier`（v1.13）保留为选项，适合 Challenger 预算很紧、又能接受「有 flag 的 A/B 改法不复核」的场合。
 
@@ -160,7 +159,7 @@ review/
 ```bash
 # 0. 切组：已译/已润色段都审；--range 限定章节；--prefix 让组名区分（g=真审核，b=基准）
 <PFX> -m ainiee_translate.batch split <PROJ>/work/cache.json --stage review --range 438-719 \
-      --target 140 --prefix g --out-dir $REV/groups --context 3
+      --target 200 --prefix g --out-dir $REV/groups --context 3
 # 0.2 每组相关的词汇表/裁定切片（agent 读 rules_gN.json）
 <PFX> -m ainiee_translate.review rules <PROJ>/work/cache.json g1 g2
 # 0.5 盲读：去掉源文，每组一个 Blind Reader（Opus 并发）→ flags_gN.jsonl；校验并挂回源文 → hints_gN.json
@@ -227,6 +226,6 @@ review/
 
 - 备份轮转：`cache.json.bak.*` 默认只留 10 个，人工校对开始前**手动**复制一份 `cache.json.pre_review`（非 `.bak.` 后缀不会被清）。
 - Claude Code 下整套流程用 `adversarial_workflow.js` 编排（主控只收一次结果）；各环节的子代理都用 `subagent_type: "ainiee-translate:worker"`，`model` 显式传。
-- 组大小 140 段左右；同时 5 个 Opus 顺畅，**滚动派发**（完成一个补一个），别按波次等齐。Reviewer ~125k、Blind ~75k token 一组；Challenger 全审 ~100k，`--tier` 后约 1/3。
+- 组大小 200 段左右；同时 5 个 Opus 顺畅，**滚动派发**（完成一个补一个），别按波次等齐。Reviewer ~125k、Blind ~75k token 一组；Challenger 全审 ~100k，`--tier` 后约 1/3。
 - 清单里的病例会泄露答案：项目病例放 `EXAMPLES.md`（config `leak_files`），基准打分看「剔除泄露段」那行。
 - C/D 过目表按 severity 排序，severity 1 默认不改；用户否掉的自动应用项，用 `pick` 的反向（把 `offending`/`proposed` 对调写一条 finding）或直接手写 apply 文件回退，并 `review log --stage revert`。

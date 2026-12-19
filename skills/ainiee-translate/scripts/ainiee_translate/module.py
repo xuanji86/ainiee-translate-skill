@@ -220,6 +220,30 @@ def resolve_author(d: str, work: str | None, author: str | None = None):
     return (hit[0] if hit else None), ("epub creator: " + ", ".join(names) if names else "no epub creator found")
 
 
+def _merge_lint(mdir: str, wdir: str) -> int:
+    """module.json "lint" ([{name, re, msg}]) -> the book's work/decisions.json, where audit and batch
+    apply read them as warnings. A book rule with the same name wins (a book may tighten or relax one).
+    -> rules added."""
+    mj = os.path.join(mdir, "module.json")
+    if not os.path.exists(mj):
+        return 0
+    with open(mj, encoding="utf-8") as f:
+        rules = json.load(f).get("lint") or []
+    if not rules:
+        return 0
+    for r in rules:
+        re.compile(r["re"])   # a broken module rule must fail here, not in every later audit
+    from . import state
+    cache = os.path.join(wdir, "cache.json")
+    d = state.load(cache)
+    have = {x["name"] for x in d.get("lint", [])}
+    new = [{"name": r["name"], "re": r["re"], "msg": r.get("msg", ""), "from": "module"} for r in rules if r["name"] not in have]
+    if new:
+        d["lint"] = list(d.get("lint", [])) + new
+        state.save(cache, d)
+    return len(new)
+
+
 def load_module(name: str, work: str | None = None, author: str | None = None) -> dict:
     d = module_dir(name)
     if not os.path.isdir(d):
@@ -248,6 +272,9 @@ def load_module(name: str, work: str | None = None, author: str | None = None) -
                 if os.path.exists(os.path.join(wdir, WORK_AUTHOR_STYLE)) else ""
             print(f"warning: no author profile matched ({why}){stale}. Pass --author <slug>, or build a profile: "
                   f"{os.path.join(d, 'authors', 'README.md')}", file=sys.stderr)
+        n_lint = _merge_lint(d, wdir)
+        if n_lint:
+            copied.append(f"decisions.json (+{n_lint} lint rule(s))")
         with open(os.path.join(wdir, "active_module.json"), "w", encoding="utf-8") as f:
             json.dump({"module": name, "module_dir": d, "author": entry["slug"] if entry else None,
                        "loaded_at": time.strftime("%Y-%m-%d %H:%M:%S")}, f, ensure_ascii=False, indent=2)

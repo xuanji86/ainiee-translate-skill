@@ -178,3 +178,34 @@ def test_epub_creator_entities_and_coauthors_split(home, tmp_path):
     assert module.load_module("st", str(_project(tmp_path, ep)))["author"] == "martin-mangels"
     ep2 = _epub(tmp_path / "c.epub", ["A. One, B. Two and C. Three"])
     assert module.epub_creators(ep2) == ["A. One", "B. Two", "C. Three"]
+
+
+def test_load_merges_module_lint_rules_into_decisions(home, tmp_path):
+    d = module.create_module("demo")
+    mj = os.path.join(d, "module.json")
+    meta = json.load(open(mj, encoding="utf-8"))
+    meta["lint"] = [{"name": "warp_ji", "re": "曲速[一二三]+(?![级点])", "msg": "曲速 N 级"},
+                    {"name": "speaker_comma", "re": "。”说", "msg": "引号内用逗号"}]
+    json.dump(meta, open(mj, "w", encoding="utf-8"), ensure_ascii=False)
+    work = tmp_path / "proj"
+    (work / "work").mkdir(parents=True)
+    # the book already relaxed one of them: the book's rule wins and is not duplicated
+    (work / "work" / "decisions.json").write_text(json.dumps({"lint": [{"name": "speaker_comma", "re": "X", "msg": "book"}]}),
+                                                  encoding="utf-8")
+    r = module.load_module("demo", str(work))
+    lint = json.loads((work / "work" / "decisions.json").read_text(encoding="utf-8"))["lint"]
+    assert [(x["name"], x["re"]) for x in lint] == [("speaker_comma", "X"), ("warp_ji", "曲速[一二三]+(?![级点])")]
+    assert any(c.startswith("decisions.json (+1") for c in r["copied"])
+    module.load_module("demo", str(work))                  # loading again adds nothing
+    assert len(json.loads((work / "work" / "decisions.json").read_text(encoding="utf-8"))["lint"]) == 2
+
+
+def test_load_rejects_a_broken_module_lint_rule(home, tmp_path):
+    import re
+    d = module.create_module("demo")
+    mj = os.path.join(d, "module.json")
+    meta = json.load(open(mj, encoding="utf-8"))
+    meta["lint"] = [{"name": "bad", "re": "曲速(", "msg": ""}]
+    json.dump(meta, open(mj, "w", encoding="utf-8"), ensure_ascii=False)
+    with pytest.raises(re.error):
+        module.load_module("demo", str(tmp_path / "proj"))

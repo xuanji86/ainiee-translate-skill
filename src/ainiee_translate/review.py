@@ -463,9 +463,10 @@ def needs_challenge(f: dict, min_sev: int = 3, sample: float = 0.0, mode: str = 
 
     mode "slim" (v1.16, pilot-book run): every A/B is challenged, because a passed A/B is written into
     the book with nobody looking again -- of 42 flagged A/B challenged in g1-g2, 12 came back amended
-    (the proposed fix itself was wrong) and would have gone in as-is under "tier". A flagged C is
-    auto-accepted: it lands on the human list anyway. An unflagged C is still challenged (46% of
-    unflagged findings were vetoed book-wide)."""
+    (the proposed fix itself was wrong) and would have gone in as-is under "tier". Every C/D is
+    challenged too (v1.23): a flagged C used to be auto-accepted because "it lands on the human list
+    anyway", but in full-auto runs nobody reads that list -- Kobayashi Maru took 703 flagged C rewrites
+    into the book unchecked, and an independent Codex pass then disagreed with keeping 318 of them."""
     if f.get("_force_challenge") or f.get("redline_waiver"):
         return "waiver"
     if f.get("latin_change"):
@@ -473,9 +474,7 @@ def needs_challenge(f: dict, min_sev: int = 3, sample: float = 0.0, mode: str = 
     if mode == "all":
         return "all"
     if mode == "slim":
-        if f.get("category") in ("A", "B"):
-            return "ab"
-        return "" if f.get("flags") else "unflagged"
+        return "ab" if f.get("category") in ("A", "B") else "c"
     if not f.get("flags"):
         return "unflagged"
     if int(f.get("severity") or 0) >= min_sev:
@@ -490,11 +489,10 @@ def segs_for(paths: Paths, files: list[str], tier: bool = False, min_sev: int = 
     """-> challenge_X.jsonl (findings the Challenger must judge) + segs_X.json (their segments).
     mode "all" (default): everything is challenged. "tier" (--tier): flag-corroborated findings below
     `min_sev` are accepted without a Challenger (verdicts_X.auto.jsonl), except a deterministic `sample`
-    fraction kept as a spot check. "slim": every A/B is challenged, flagged C/D auto-accepted
-    (they go to the human list), unflagged C/D challenged. See needs_challenge."""
+    fraction kept as a spot check. "slim": A/B/C/D all challenged (v1.23). See needs_challenge."""
     mode = mode or ("tier" if tier else "all")
     note = {"tier": "auto: corroborated by Blind Reader flag",
-            "slim": "auto: flagged C/D, goes to the human list"}.get(mode, "")
+            }.get(mode, "")
     for p in files:
         g = group_of(p)
         segs = paths.group_src(g)
@@ -692,6 +690,9 @@ def load_verdicts(paths: Paths, g: str, findings) -> tuple[dict, bool]:
     auto or challenge file -- e.g. the consistency auditor's D group): every finding is accepted for the
     human list only and the caller must not auto-apply any. Otherwise a finding without a verdict is
     rejected as no_verdict (see resolve)."""
+    dp = paths.f(f"verdicts_{g}.dual.jsonl")
+    if os.path.exists(dp):   # Opus + Codex agreed (dual.finish): this replaces every other verdict
+        return {v["id"]: v for v in read_jsonl(dp)}, True
     vp, autop, cp = (paths.f(f"verdicts_{g}.jsonl"), paths.f(f"verdicts_{g}.auto.jsonl"),
                      paths.f(f"challenge_{g}.jsonl"))
     if not any(os.path.exists(p) for p in (vp, autop, cp)):
@@ -745,6 +746,8 @@ def resolve(f: dict, v: dict | None, segs: dict, rules: Rules) -> str:
     elif m := SEVERITY_RE.search(reason):
         f["severity"] = int(m.group(2))
     f["_verdict_reason"] = reason
+    if v.get("dual"):
+        f["_dual"] = True   # both model families agreed: applied like an A/B whatever its category
     return ""
 
 
@@ -786,7 +789,7 @@ def final(paths: Paths, rules: Rules, groups: list[str]) -> list[dict]:
         for idx, fs in per_seg.items():
             seg = segs[idx]
             text = seg["translated_text"]
-            auto = [f for f in fs if f["category"] in ("A", "B") and not f.get("_human")]
+            auto = [f for f in fs if (f["category"] in ("A", "B") or f.get("_dual")) and not f.get("_human")]
             manual = [f for f in fs if f not in auto]
             kept = []
             for f in auto:   # several findings on one segment: apply in sequence on the same text

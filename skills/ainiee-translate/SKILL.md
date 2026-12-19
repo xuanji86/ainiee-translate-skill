@@ -467,11 +467,11 @@ Consistency auditor；主控只跑机械闸门：`review pre`（`offending` 恰�
 
 **开工前**：全书性的译法政策（种族名音译与否、集体智慧体代词、军衔体系、外语短句）按 `references/book_bible_template.md` §5
 一次问清并落进机械规则——审完再定就是全书返工。**省 token**：`review rules` 给每组切词汇表/裁定；`review segs --mode slim`
-只让有盲读佐证的 C 类免 Challenger（A/B 过关即写回，必审）；Reviewer 直接写 JSONL、跑 `review check` 自检；派发滚动进行，完成一个补一个；前几组后 `review stats` 复核否决率。
+（v1.23 起 A/B/C 全部送 Challenger，不再按盲读标记放行）；Reviewer 直接写 JSONL、跑 `review check` 自检；派发滚动进行，完成一个补一个；前几组后 `review stats` 复核否决率。
 **Claude Code 下用 Workflow 编排审校主流程**：prompt 写好后调用 Workflow 跑 `references/adversarial_workflow.js`（盲读+对读 → Reviewer → 闸门 → Challenger 逐组流水，最后 Consistency），主控只收一次结果。主控逐个派 agent 时每次回报都要重读整段主会话（NF6 实测 91 次回报约 $13，审到一半还触发了上下文压缩）。Codex 下照常逐个派。
 
 ```bash
-<PFX> -m ainiee_translate.batch split "$WORK/work/cache.json" --stage review --range 438-719 --target 140 --prefix g --out-dir "$WORK/work/review/groups" --context 3
+<PFX> -m ainiee_translate.batch split "$WORK/work/cache.json" --stage review --range 438-719 --target 200 --prefix g --out-dir "$WORK/work/review/groups" --context 3
 <PFX> -m ainiee_translate.review rules "$WORK/work/cache.json" g1 g2          # → rules_gN.json（agent 读它，不读整份 EXAMPLES）
 <PFX> -m ainiee_translate.review blind "$WORK/work/cache.json" g1 g2
 # … Blind Reader ×N（Opus，只读中文）→ flags_gN.jsonl …
@@ -482,6 +482,8 @@ Consistency auditor；主控只跑机械闸门：`review pre`（`offending` 恰�
 #     → verdicts_gN.jsonl，跑 `review check <cache> gN --verdicts` 到 OK …
 # … Consistency ×1：第 0 步 `review inventory <cache> --range 438-719` → findings_D.jsonl …
 <PFX> -m ainiee_translate.review stats "$WORK/work/cache.json" g1 g2           # → stats.md：各格否决率，>2% 的移回送审
+# … 有 Codex 时：Challenger 之后做双判协商（`ainiee_translate.dual`，见 references/dual_review.md）→ verdicts_gN.dual.jsonl，
+#     final 以它为准、双方一致的 C/D 也写回，写回用 --source dual …
 <PFX> -m ainiee_translate.review final "$WORK/work/cache.json" g1 g2 D
 <PFX> -m ainiee_translate.batch apply "$WORK/work/cache.json" "$WORK/work/review"/apply_g*.json --source adversarial
 <PFX> -m ainiee_translate.review merge "$WORK/work/cache.json" g1 g2 D        # → review_ALL.md 给用户
@@ -491,6 +493,7 @@ Consistency auditor；主控只跑机械闸门：`review pre`（`offending` 恰�
 ```
 
 **第二轮及以后加 `--run <名>`**（如 `--run ch11-end`）：本轮文件进 `review/<名>/`，`config.json`/`EXAMPLES.md` 仍用根目录共享的，不会与上一轮的 g1… 撞名。
+**双判协商（Opus × Codex）**：每条修改由两个模型族判断、协商到一致才写回，Codex 提的修改也走同一套（`dual merge --proposer codex`）。流程、轮数上限与裁定规则见 [`references/dual_review.md`](references/dual_review.md)；模块 `module.json` 可带 `lint` 规则，加载时并入本书 `decisions.json`，审前用 `audit` 清掉命中。
 **外部审校**（Codex、人工）：`review import cache.json their.jsonl --group x --source codex` 把对方的 `{text_index, offending|current, proposed|fix, severity, reason}`
 转成 findings，走同一个 `pre` 闸门（offending 必须在**当前**译文里恰好一次，所以对方读的是旧快照也不会误写）。组名可带 `-`/`_`（`--group codex-1`）。交接格式见 `references/external_review.md`。
 **意义审（双模型）**：`cache dump --range A-B --out seg.json` 给两个不同模型族的审校 → 各自 `opus_X.jsonl` / `fable_X.jsonl`（`{i, cat, sev, issue, fix}`）
@@ -613,7 +616,7 @@ A: verify 只执行**锁定表里登记过的**人名，且无法识别张冠李
 | `scan [discover\|terms\|strays\|merges\|all]` | 补 verify 盲区：表外被音译/丢失的专名(`discover`)、被漏译成英文的术语(`terms`)、幻觉插入的错名(`strays`)、粘连词(`merges`)|
 | `audit [--allow-tag-mismatch]` | 机械体检：空译/标记不匹配（硬伤）+ 半角标点/「」/长度比等风格警告 |
 | `progress [--line\|--json]` | 进度面板：全书进度 + 每个并行组的 running/stalled/ready/needs_fix/written |
-| `review <起-止段号> [--target 140]` | 对抗性审核：Reviewer 找问题 → 机械闸门 → Challenger 否决 → A/B 自动写回、C/D 给用户过目（去 AI 味 + 抓误译）|
+| `review <起-止段号> [--target 200]` | 对抗性审核：Reviewer 找问题 → 机械闸门 → Challenger 否决 → A/B 自动写回、C/D 给用户过目（去 AI 味 + 抓误译）|
 
 命令脚本路径用 `${CLAUDE_PLUGIN_ROOT}/skills/ainiee-translate/scripts`，并需用户设好 `AINIEE_PY`（`AINIEE_REPO` 仅 PDF/Office 回退才需要）。
 
