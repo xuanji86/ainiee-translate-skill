@@ -5,7 +5,7 @@
 **Agent 原生的长篇翻译管线** —— 让编码 agent 本身当翻译引擎，端到端译完一本书。
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.22.2-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
+[![Version](https://img.shields.io/badge/version-1.23.0-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
 [![Python](https://img.shields.io/badge/python-%E2%89%A53.12-blue.svg)](pyproject.toml)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2.svg)](https://claude.com/claude-code)
 [![Codex](https://img.shields.io/badge/Codex-compatible-333.svg)](skills/ainiee-translate/references/codex-tools.md)
@@ -198,7 +198,7 @@ work/review/               # 对抗性审核：config.json、EXAMPLES.md、group
 | `/ainiee-translate:scan` | `[discover\|terms\|strays\|merges\|pending\|all]` | 补 verify 盲区，默认 `all` |
 | `/ainiee-translate:audit` | `[--allow-tag-mismatch]` | 机械体检，报告写 `work/audit.json` |
 | `/ainiee-translate:repair` | — | 修复存量 epub 项目的行内标记与空格 |
-| `/ainiee-translate:review` | `<起-止段号> [--target 140] [--benchmark <校对前备份>]` | 对抗性审核 |
+| `/ainiee-translate:review` | `<起-止段号> [--target 200] [--benchmark <校对前备份>]` | 对抗性审核 |
 | `/ainiee-translate:import-profile` | `<profile.json> <模块>` | AiNiee profile → 模块 |
 | `/ainiee-translate:module` | `<list\|show\|create\|load> [名] [--work 目录]` | 模块管理 |
 | `/ainiee-translate:switch-prompt` | `[模块]` | 切换当前项目的模块 |

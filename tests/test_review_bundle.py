@@ -97,12 +97,11 @@ def test_challenger_bundle_runs_pre_and_slim_segs(tmp_path, make_project, capsys
     review.hints(paths, [paths.f("flags_g1.jsonl")])
     assert _main(cache, paths, "bundle", "g1", "--role", "challenger") == 0
     assert "BUNDLE" in capsys.readouterr().out
-    assert [f["id"] for f in review.read_jsonl(paths.f("challenge_g1.jsonl"))] == ["g1-001"]   # flagged C auto
-    assert review.read_jsonl(paths.f("verdicts_g1.auto.jsonl"))[0]["id"] == "g1-002"
+    assert [f["id"] for f in review.read_jsonl(paths.f("challenge_g1.jsonl"))] == ["g1-001", "g1-002"]   # flagged C challenged too (v1.23)
     assert review.read_jsonl(paths.f("rejected_g1.jsonl"))[0]["id"] == "g1-003"               # gate ran
     txt = open(paths.f("bundle_challenger_g1.md"), encoding="utf-8").read()
     assert "否决审第 g1 组。" in txt and "--verdicts" in txt and paths.f("verdicts_g1.jsonl") in txt
-    assert "### 1\nEN: one two three\nZH: 一 二 三\nFINDING " in txt and "g1-002" not in txt
+    assert "### 1\nEN: one two three\nZH: 一 二 三\nFINDING " in txt and "g1-002" in txt
     assert "_new_text" not in txt
 
 

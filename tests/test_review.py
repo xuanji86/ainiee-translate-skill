@@ -299,8 +299,8 @@ def test_needs_challenge_slim_mode():
     nc = lambda **f: review.needs_challenge({"id": "a", **f}, mode="slim")  # noqa: E731
     assert nc(category="A", flags=["b1"], severity=2) == "ab"       # flagged A/B: still challenged
     assert nc(category="B", severity=1) == "ab"
-    assert nc(category="C", flags=["b1"], severity=2) == ""         # flagged C: human list anyway
-    assert nc(category="C", severity=2) == "unflagged"
+    assert nc(category="C", flags=["b1"], severity=2) == "c"        # flagged C: challenged too (v1.23)
+    assert nc(category="C", severity=2) == "c"
     assert nc(category="C", flags=["b1"], severity=2, redline_waiver="x") == "waiver"
     assert nc(category="C", flags=["b1"], severity=2, _force_challenge=True) == "waiver"
     assert nc(category="C", flags=["b1"], severity=2, latin_change=True) == "latin"
@@ -356,14 +356,16 @@ def test_segs_slim_and_check_command(tmp_path, make_project, capsys):
                  + json.dumps(good[1], ensure_ascii=False) + "\n")
     assert review.main(["check", cache, "g1"]) == 1
     assert "g1-001: severity must be 1/2/3" in capsys.readouterr().out
-    # slim assignment: A/B challenged, flagged C auto, unflagged C challenged
+    # slim assignment (v1.23): A/B and every C challenged, nothing auto-accepted
     review.write_jsonl(paths.f("findings_g1.jsonl"), good)
     rules = review.load_rules(paths)
     review.pre(paths, rules, [paths.f("findings_g1.jsonl")])
     assert review.main(["segs", cache, "--mode", "slim", paths.f("findings_g1.pre.jsonl")]) == 0
-    assert [f["id"] for f in review.read_jsonl(paths.f("challenge_g1.jsonl"))] == ["g1-001", "g1-003"]
-    assert [v["id"] for v in review.read_jsonl(paths.f("verdicts_g1.auto.jsonl"))] == ["g1-002"]
+    assert [f["id"] for f in review.read_jsonl(paths.f("challenge_g1.jsonl"))] == ["g1-001", "g1-002", "g1-003"]
+    auto = paths.f("verdicts_g1.auto.jsonl")
+    assert not os.path.exists(auto) or review.read_jsonl(auto) == []
     review.write_jsonl(paths.f("verdicts_g1.jsonl"), [{"id": "g1-001", "verdict": "accept", "reason": "ok"},
+                                                     {"id": "g1-002", "verdict": "accept", "reason": "ok"},
                                                      {"id": "g1-003", "verdict": "reject", "reason": "fine"}])
     res = review.final(paths, rules, ["g1"])[0]
     assert (res["apply_segments"], res["review"], res["rejected"]) == (1, 1, 1)
@@ -387,13 +389,13 @@ def test_settled_override_is_always_challenged(tmp_path, make_project, capsys):
     review.pre(paths, rules, [paths.f("findings_g1.jsonl")])
     f = review.read_jsonl(paths.f("findings_g1.pre.jsonl"))[0]
     assert f["_settled_override"] == ["二"] and f["_force_challenge"]
-    for mode in ("tier", "slim"):               # flagged sev2 A would be auto under tier without the override
+    for mode, want in (("tier", ["g1-001"]), ("slim", ["g1-001", "g1-002"])):   # flagged sev2 A would be auto under tier without the override; slim challenges the C too
         review.segs_for(paths, [paths.f("findings_g1.pre.jsonl")], mode=mode, sample=0.0)
-        assert [x["id"] for x in review.read_jsonl(paths.f("challenge_g1.jsonl"))] == ["g1-001"]
+        assert [x["id"] for x in review.read_jsonl(paths.f("challenge_g1.jsonl"))] == want
     # a group with nothing to challenge: final must not warn about a missing verdicts file
     review.write_jsonl(paths.f("findings_g1.jsonl"), [review.read_jsonl(paths.f("findings_g1.jsonl"))[1]])
     review.pre(paths, rules, [paths.f("findings_g1.jsonl")])
-    review.segs_for(paths, [paths.f("findings_g1.pre.jsonl")], mode="slim")
+    review.segs_for(paths, [paths.f("findings_g1.pre.jsonl")], mode="tier")
     assert "no Challenger needed" in capsys.readouterr().out
     res = review.final(paths, rules, ["g1"])[0]
     assert "WARNING" not in capsys.readouterr().out and res["review"] == 1
@@ -449,11 +451,11 @@ def test_final_without_verdicts_never_auto_applies(tmp_path, make_project, capsy
     assert set(_rejects(paths).values()) == {"challenger:no_verdict"}
     assert review.merge(paths, ["g1"], rules=rules) == 0
     assert review.pick(paths, rules, ["g1-001", "g1-002"], ["g1"]) == 0
-    # slim: the flagged C is auto-accepted (human list), the challenged A/B still need a verdict
+    # slim (v1.23): the flagged C needs a verdict like everything else -- without one nothing goes anywhere
     review.segs_for(paths, [paths.f("findings_g1.pre.jsonl")], mode="slim")
     res = review.final(paths, rules, ["g1"])[0]
-    assert (res["apply_segments"], res["review"]) == (0, 1)
-    assert [r["id"] for r in review.leftover(paths, rules, ["g1"])] == ["g1-003"]
+    assert (res["apply_segments"], res["review"]) == (0, 0)
+    assert review.leftover(paths, rules, ["g1"]) == []
 
 
 def test_verdict_values_are_validated(tmp_path, make_project):

@@ -463,9 +463,10 @@ def needs_challenge(f: dict, min_sev: int = 3, sample: float = 0.0, mode: str = 
 
     mode "slim" (v1.16, pilot-book run): every A/B is challenged, because a passed A/B is written into
     the book with nobody looking again -- of 42 flagged A/B challenged in g1-g2, 12 came back amended
-    (the proposed fix itself was wrong) and would have gone in as-is under "tier". A flagged C is
-    auto-accepted: it lands on the human list anyway. An unflagged C is still challenged (46% of
-    unflagged findings were vetoed book-wide)."""
+    (the proposed fix itself was wrong) and would have gone in as-is under "tier". Every C/D is
+    challenged too (v1.23): a flagged C used to be auto-accepted because "it lands on the human list
+    anyway", but in full-auto runs nobody reads that list -- Kobayashi Maru took 703 flagged C rewrites
+    into the book unchecked, and an independent Codex pass then disagreed with keeping 318 of them."""
     if f.get("_force_challenge") or f.get("redline_waiver"):
         return "waiver"
     if f.get("latin_change"):
@@ -473,9 +474,7 @@ def needs_challenge(f: dict, min_sev: int = 3, sample: float = 0.0, mode: str = 
     if mode == "all":
         return "all"
     if mode == "slim":
-        if f.get("category") in ("A", "B"):
-            return "ab"
-        return "" if f.get("flags") else "unflagged"
+        return "ab" if f.get("category") in ("A", "B") else "c"
     if not f.get("flags"):
         return "unflagged"
     if int(f.get("severity") or 0) >= min_sev:

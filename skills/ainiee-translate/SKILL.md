@@ -471,7 +471,7 @@ Consistency auditor；主控只跑机械闸门：`review pre`（`offending` 恰�
 **Claude Code 下用 Workflow 编排审校主流程**：prompt 写好后调用 Workflow 跑 `references/adversarial_workflow.js`（盲读+对读 → Reviewer → 闸门 → Challenger 逐组流水，最后 Consistency），主控只收一次结果。主控逐个派 agent 时每次回报都要重读整段主会话（NF6 实测 91 次回报约 $13，审到一半还触发了上下文压缩）。Codex 下照常逐个派。
 
 ```bash
-<PFX> -m ainiee_translate.batch split "$WORK/work/cache.json" --stage review --range 438-719 --target 140 --prefix g --out-dir "$WORK/work/review/groups" --context 3
+<PFX> -m ainiee_translate.batch split "$WORK/work/cache.json" --stage review --range 438-719 --target 200 --prefix g --out-dir "$WORK/work/review/groups" --context 3
 <PFX> -m ainiee_translate.review rules "$WORK/work/cache.json" g1 g2          # → rules_gN.json（agent 读它，不读整份 EXAMPLES）
 <PFX> -m ainiee_translate.review blind "$WORK/work/cache.json" g1 g2
 # … Blind Reader ×N（Opus，只读中文）→ flags_gN.jsonl …
@@ -613,7 +613,7 @@ A: verify 只执行**锁定表里登记过的**人名，且无法识别张冠李
 | `scan [discover\|terms\|strays\|merges\|all]` | 补 verify 盲区：表外被音译/丢失的专名(`discover`)、被漏译成英文的术语(`terms`)、幻觉插入的错名(`strays`)、粘连词(`merges`)|
 | `audit [--allow-tag-mismatch]` | 机械体检：空译/标记不匹配（硬伤）+ 半角标点/「」/长度比等风格警告 |
 | `progress [--line\|--json]` | 进度面板：全书进度 + 每个并行组的 running/stalled/ready/needs_fix/written |
-| `review <起-止段号> [--target 140]` | 对抗性审核：Reviewer 找问题 → 机械闸门 → Challenger 否决 → A/B 自动写回、C/D 给用户过目（去 AI 味 + 抓误译）|
+| `review <起-止段号> [--target 200]` | 对抗性审核：Reviewer 找问题 → 机械闸门 → Challenger 否决 → A/B 自动写回、C/D 给用户过目（去 AI 味 + 抓误译）|
 
 命令脚本路径用 `${CLAUDE_PLUGIN_ROOT}/skills/ainiee-translate/scripts`，并需用户设好 `AINIEE_PY`（`AINIEE_REPO` 仅 PDF/Office 回退才需要）。
 
