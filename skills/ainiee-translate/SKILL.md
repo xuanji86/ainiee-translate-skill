@@ -42,7 +42,7 @@ parse → 构建锁定词汇表 → 逐章翻译（agent 按规则） → 写回
 
 ## 前置依赖与安装（重要）
 
-`parse`/`export` 现在**自包含**：解析/导出模块随技能打包在 `scripts/ainiee_translate/_vendor/` 下（改写自 AiNiee、剥离了其 App 框架），**无需克隆 AiNiee 仓库**，只需一个装了几个轻量库的 Python。自带格式：epub/txt/md/docx/xlsx/pptx/csv/srt/vtt/ass/lrc/po/json 系列等。**仅 PDF 与 Windows Office 转换未自包含**——要用时设 `AINIEE_REPO` 回退到 AiNiee。
+`parse`/`export` 现在**自包含**：解析/导出模块随技能打包在 `scripts/ainiee_translate/_vendor/` 下（改写自 AiNiee、剥离了其 App 框架），**无需克隆 AiNiee 仓库**，只需一个装了几个轻量库的 Python。自带格式：epub/txt/md/docx/xlsx/pptx/csv/srt/vtt/ass/lrc/po/json 系列等，以及 **PDF**（PyMuPDF 读文字层；扫描件/公式书导入 MinerU 结果，见 [PDF 翻译](references/pdf_workflow.md)）。仅 Windows Office 转换未自包含——要用时设 `AINIEE_REPO` 回退到 AiNiee。
 
 **一次性准备：**
 
@@ -57,14 +57,14 @@ parse → 构建锁定词汇表 → 逐章翻译（agent 按规则） → 写回
    ```bash
    python3 -m venv ~/.venvs/ainiee-translate
    ~/.venvs/ainiee-translate/bin/pip install \
-     msgspec beautifulsoup4 lxml rich openpyxl polib python-pptx chardet
+     msgspec beautifulsoup4 lxml rich openpyxl polib python-pptx chardet pymupdf
    ```
 
 3. **设置两个路径变量**（每个新终端；或写入 shell profile）：
    ```bash
    export SKILL_DIR=~/.claude/skills/ainiee-translate            # 本技能安装目录
    export AINIEE_PY=~/.venvs/ainiee-translate/bin/python         # 上面 venv 的 python
-   # 可选：仅翻 PDF / Office(Windows) 这类未自包含格式时，回退到 AiNiee：
+   # 可选：仅 Office(Windows) 转换这类未自包含格式时，回退到 AiNiee：
    # export AINIEE_REPO=/path/to/AiNiee
    ```
 
@@ -74,7 +74,7 @@ parse → 构建锁定词汇表 → 逐章翻译（agent 按规则） → 写回
 PYTHONPATH="$SKILL_DIR/scripts" "$AINIEE_PY"
 ```
 
-> 管道脚本以 `ainiee_translate` 包形式打包在 `$SKILL_DIR/scripts/` 下，`PYTHONPATH` 指向该 `scripts` 目录即可 `-m ainiee_translate.<module>` 调用。`AINIEE_REPO` 只有 PDF/Office 回退才需要；不设也能跑自带格式。
+> 管道脚本以 `ainiee_translate` 包形式打包在 `$SKILL_DIR/scripts/` 下，`PYTHONPATH` 指向该 `scripts` 目录即可 `-m ainiee_translate.<module>` 调用。`AINIEE_REPO` 只有 Office 回退才需要；不设也能跑自带格式（含 PDF）。
 
 **自检命令（确认环境就绪）：**
 
@@ -108,6 +108,7 @@ mkdir -p "$WORK/work" "$WORK/out"
 ```
 
 - `--type`：`AutoType`（自动检测）、`Epub`、`Txt` 等，默认 `AutoType`。
+- **PDF**：默认 `--pdf-backend pymupdf`（文字层，重排段落、去页眉页码、保留斜体、按书签分节）；扫描件/公式书用 `--pdf-backend mineru [--mineru-dir <MinerU 输出>]`。先读 [PDF 翻译](references/pdf_workflow.md)，并看 stderr 里删掉的页面杂项对不对。之后的步骤与 epub 相同。
 - 成功后打印：`parsed N items -> work/cache.json`。一段都没解析出来（格式不支持等）则报错退出、不写文件。
 - `--out` 已有译文时拒绝覆盖（重新解析会清空译文）；确要重来加 `--force`，旧 cache 先备份。
 - **默认只译正文**：解析后立刻跑 `scope` 划定范围（见下「步骤 2.5」）。
@@ -216,16 +217,23 @@ v1.4.1 及更早版本的 epub 解析用 `soup.get_text(strip=True)` 抽文本�
 ```json
 {
   "characters": [
-    {"canonical": "James Marlow", "render": "James Marlow",
-     "aliases": ["Marlow", "Jim"], "gender": "M", "note": "船长"}
+    {"id": "c.james-marlow", "canonical": "James Marlow", "render": "James Marlow",
+     "aliases": ["Marlow", "Jim"], "recognition_only": ["Jimmy"], "gender": "M", "note": "船长"}
   ],
   "terms": [
-    {"src": "the Ravensguard", "dst": "鸦卫军", "category": "faction"},
+    {"id": "t.the-ravensguard", "src": "the Ravensguard", "aliases": ["the Raven Guard"], "dst": "鸦卫军", "category": "faction"},
+    {"id": "t.spire", "src": "Spire", "dst": "尖塔", "note": "城中的塔"},
+    {"id": "t.spire-2", "src": "Spire", "dst": "斯拜尔号", "note": "飞艇名"},
     {"src": "Highmark", "dst": "Highmark", "keep_source": true}
   ],
   "non_translate": [{"marker": "<i>", "category": "tag"}]
 }
 ```
+
+- `id`（可选，稳定）：`build` 与 `merge-newterms` 自动给；老表用 `glossary ids --locked <表> --apply` 补。改 `src`/`dst` 时 id 不变，审核记录按 id 指认条目。
+- 人物 `aliases` 是**可以照写**的别名（verify 要求原样保留）；`recognition_only` 只用来**认出**这个人——原文出现时译文要写 `render`，译文里出现它本身报 `discouraged_name`（昵称、误拼、旧译名放这里）。
+- 术语 `aliases`：同一术语的其他原文写法，要求同一个 `dst`。
+- **同形多义**：同一原文的不同含义各建一条，**每条都写 `note` 说明是哪个意思**；lint 认可后，verify 对该原文接受任一条的译名。两个不同的人共用同一别名（同姓）也一样：两条都写 `note` 区分，`alias_collides` 不再报。没写 `note` 的重复照旧报 `duplicate_term` / `alias_collides`。
 
 ---
 
@@ -373,11 +381,12 @@ agent 的最终消息只回段数、新词数和 ≤5 条拿不准的。并行 a
 ```
 
 - 使用 AiNiee 的 `FileOutputer` 保留原书结构和富文本标签。
-- 输出文件名带 `_translated` 后缀（默认），例如 `book_translated.epub`。
+- 输出文件名带 `_translated` 后缀（默认），例如 `book_translated.epub`。PDF 项目输出重排的 `book_translated.epub`（见 [PDF 翻译](references/pdf_workflow.md)）。
+- **epub / PDF 项目同时出 `.md` 与 `.txt`**（按书脊顺序；标题 `#`、斜体 `*…*`、粗体 `**…**`、场景分隔 `* * *`），与 EPUB 同名同目录；`--finalize` 时从定稿 EPUB 生成，路径写进报告的 `plain`。只要 EPUB 用 `--plain none`，只要一种用 `--plain md`。单独转换已有 epub：`<PFX> -m ainiee_translate.plain_export book.epub [--formats md,txt]`。
 - **定稿**：加 `--finalize [--title …] [--name …] [--deliver /path/CHN/书名.epub]` → 改中文元数据（书名、`zh-CN`、**固定 identifier**，存在 `work/export.json`）、
   检查 XML/链接/锚点、核对每个已译段都在成品里，再复制到交付目录。不再需要每本书自写 finalize 脚本。
 - 导出时打印未译段（状态 0、源文非空）计数；`--finalize` 下有未译段即失败并列出段号，确要先出半成品加 `--allow-partial`。
-- 某个文件的格式没有 writer（PDF/Office 且未设 `AINIEE_REPO`）时，不再静默跳过：报出文件名、退出码 1。
+- 某个文件的格式没有 writer（Office 转换且未设 `AINIEE_REPO`）时，不再静默跳过：报出文件名、退出码 1。
 
 ---
 
@@ -444,7 +453,7 @@ verify 是**词汇表执行器**，不是**发现器**。它只能发现「锁�
 
 ```bash
 <PFX> -m ainiee_translate.audit "$WORK/work/cache.json" --out "$WORK/work/audit.json"      # 空译/标记不匹配（硬伤，认 decisions.json 的段级例外）+ 半角标点/「」/…/本书 lint 规则（警告）；默认每类一行
-<PFX> -m ainiee_translate.glossary lint --locked "$WORK/work/glossary.locked.json"         # alias 带头衔（verify 假阳性源）、两人共用同一 alias、同姓角色、重复/缺译名的术语
+<PFX> -m ainiee_translate.glossary lint --locked "$WORK/work/glossary.locked.json"         # alias 带头衔（verify 假阳性源）、两人共用同一 alias（都写了 note 则放行）、recognition_only 与 aliases 重叠、同姓角色、重复（无 note）/缺译名的术语、重复 id
 ```
 
 `same_source_diff`（硬伤，只在 `audit` 里查）：原文去掉 `<i>/<b>`、`⟦n⟧` 和空白后相同、且不短于 40 字的段，译文不一致——典型是对抗审各组、Codex 审各改各的（ENT：时间地点行 5 处 5 种写法）。输出逐组列出各写法与段号；选定一版后用 `batch apply --source editor` 写到每个段号。章名、短对白不查，目录/ncx 用 `cache fill-dupes`。
@@ -507,9 +516,9 @@ Consistency auditor；主控只跑机械闸门：`review pre`（`offending` 恰�
 ```bash
 # 路径变量（每次新终端）
 export SKILL_DIR=~/.claude/skills/ainiee-translate
-export AINIEE_PY=~/.venvs/ainiee-translate/bin/python   # venv with: msgspec bs4 lxml rich openpyxl polib python-pptx chardet
+export AINIEE_PY=~/.venvs/ainiee-translate/bin/python   # venv with: msgspec bs4 lxml rich openpyxl polib python-pptx chardet pymupdf
 export WORK=~/my-book
-# 可选：export AINIEE_REPO=/path/to/AiNiee   # 仅 PDF / Office 回退
+# 可选：export AINIEE_REPO=/path/to/AiNiee   # 仅 Office 回退
 
 # 命令前缀
 PFX="PYTHONPATH=$SKILL_DIR/scripts $AINIEE_PY"
@@ -538,7 +547,9 @@ $PFX -m ainiee_translate.cache stats|show|dump|set-status|fill-dupes "$WORK/work
 $PFX -m ainiee_translate.state settle|errata|tag-exception|lint-rule|card|show "$WORK/work/cache.json" …
 
 # 导出
-$PFX -m ainiee_translate.export --cache "$WORK/work/cache.json" --output "$WORK/out/" --input book.epub [--finalize [--allow-partial] --deliver …]
+$PFX -m ainiee_translate.export --cache "$WORK/work/cache.json" --output "$WORK/out/" --input book.epub [--finalize [--allow-partial] --deliver …] [--plain md,txt|none]
+$PFX -m ainiee_translate.parse --input book.pdf [--pdf-backend mineru --mineru-dir DIR] --out "$WORK/work/cache.json"
+$PFX -m ainiee_translate.plain_export book.epub [--formats md,txt]
 
 # 验证
 $PFX -m ainiee_translate.verify "$WORK/work/cache.json" "$WORK/work/glossary.locked.json" [--baseline known.json] [--json]
@@ -579,7 +590,7 @@ $PFX -m ainiee_translate.review dual-merge "$WORK/work/cache.json" opus_*.jsonl 
 ## 附录 B：常见问题
 
 **Q: `parse` / `import` 报 `ModuleNotFoundError`（bs4 / lxml / openpyxl / polib / pptx）？**
-A: 缺依赖。在 `$AINIEE_PY` 的 venv 里 `pip install msgspec beautifulsoup4 lxml rich openpyxl polib python-pptx chardet`，并确认 `PYTHONPATH` 指向 `$SKILL_DIR/scripts`。不再需要 `AINIEE_REPO`（仅 PDF/Office 回退才设）。
+A: 缺依赖。在 `$AINIEE_PY` 的 venv 里 `pip install msgspec beautifulsoup4 lxml rich openpyxl polib python-pptx chardet pymupdf`，并确认 `PYTHONPATH` 指向 `$SKILL_DIR/scripts`。不再需要 `AINIEE_REPO`（仅 Office 回退才设）。
 
 **Q: `batch read` 返回空数组 `[]`？**
 A: 所有段落均已翻译完毕（`translation_status = TRANSLATED`），可以进行导出步骤。
@@ -618,7 +629,7 @@ A: verify 只执行**锁定表里登记过的**人名，且无法识别张冠李
 | `progress [--line\|--json]` | 进度面板：全书进度 + 每个并行组的 running/stalled/ready/needs_fix/written |
 | `review <起-止段号> [--target 200]` | 对抗性审核：Reviewer 找问题 → 机械闸门 → Challenger 否决 → A/B 自动写回、C/D 给用户过目（去 AI 味 + 抓误译）|
 
-命令脚本路径用 `${CLAUDE_PLUGIN_ROOT}/skills/ainiee-translate/scripts`，并需用户设好 `AINIEE_PY`（`AINIEE_REPO` 仅 PDF/Office 回退才需要）。
+命令脚本路径用 `${CLAUDE_PLUGIN_ROOT}/skills/ainiee-translate/scripts`，并需用户设好 `AINIEE_PY`（`AINIEE_REPO` 仅 Office 回退才需要）。
 
 ---
 

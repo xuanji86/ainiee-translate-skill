@@ -30,7 +30,7 @@ membership test misses).
 """
 import re
 
-from .helpers import latin_boundary_search, normalize_apostrophes
+from .helpers import latin_boundary_search, normalize_apostrophes, character_names, term_sources
 
 CHECKED_STATUSES = (1, 2)
 _WORD = re.compile(r"[A-Za-z][A-Za-z'’]{2,}")
@@ -78,12 +78,12 @@ def _glossary_known(locked):
     if not locked:
         return known
     for c in locked.get("characters", []):
-        for n in [c.get("canonical"), c.get("render")] + list(c.get("aliases") or []):
+        for n in character_names(c):
             if n:
                 known.add(normalize_apostrophes(n).lower())
     for t in locked.get("terms", []):
-        if t.get("src"):
-            known.add(normalize_apostrophes(t["src"]).lower())
+        for s in term_sources(t):
+            known.add(normalize_apostrophes(s).lower())
     return known
 
 

@@ -28,4 +28,4 @@ disable-model-invocation: true
 **提示词**
 - `/ainiee-translate:gen-prompt translate|polish [模块名]` —— 让 agent 帮你起草翻译/润色提示词
 
-> 多数命令需要先设好环境变量 `AINIEE_PY`（装了依赖的 venv python）；`AINIEE_REPO` 可选，仅 PDF/Office 回退时需要。详见技能 SKILL.md「前置依赖与安装」。
+> 多数命令需要先设好环境变量 `AINIEE_PY`（装了依赖的 venv python）；`AINIEE_REPO` 可选，仅 Office 回退时需要（PDF 已自带）。详见技能 SKILL.md「前置依赖与安装」。

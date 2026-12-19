@@ -141,9 +141,9 @@ def test_finalize_reports_broken_xml_instead_of_a_traceback(tmp_path):
 def test_export_fails_when_a_file_has_no_writer(tmp_path, make_project, monkeypatch, capsys):
     monkeypatch.delenv("AINIEE_REPO", raising=False)
     cache = str(tmp_path / "cache.json")
-    cache_io.save_cache(make_project(n=1, storage="scan.pdf"), cache)
-    (tmp_path / "scan.pdf").write_bytes(b"%PDF-1.4")
+    cache_io.save_cache(make_project(n=1, storage="doc.odt"), cache)
+    (tmp_path / "doc.odt").write_bytes(b"PK")
     assert export.main(["--cache", cache, "--output", str(tmp_path / "out"), "--input",
-                        str(tmp_path / "scan.pdf")]) == 1
+                        str(tmp_path / "doc.odt")]) == 1
     err = capsys.readouterr().err
-    assert "NOT exported" in err and "scan.pdf" in err
+    assert "NOT exported" in err and "doc.odt" in err

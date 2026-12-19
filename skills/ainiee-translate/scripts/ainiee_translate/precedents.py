@@ -14,7 +14,7 @@ import collections
 import json
 import re
 
-from .helpers import normalize_apostrophes as N, latin_boundary_search as LB, has_cjk
+from .helpers import normalize_apostrophes as N, latin_boundary_search as LB, has_cjk, character_names, term_sources
 from .scan import _proper_noun_vocab, _STOP
 
 _WORD = re.compile(r"[A-Z][A-Za-z'’\-]{2,}")
@@ -24,13 +24,14 @@ _AFTER_STOP = {"说", "的", "和", "与", "在", "道", "了", "是"}
 def _glossary_index(locked):
     gl = {}
     for c in (locked or {}).get("characters", []):
-        for n in [c.get("canonical"), c.get("render")] + list(c.get("aliases") or []):
+        for n in character_names(c):
             if n:
                 gl[N(n).lower()] = ("角色", c.get("render") or c.get("canonical"), c.get("note", ""))
     for t in (locked or {}).get("terms", []):
         if t.get("src"):
             dst = f"{t['src']}（保留原文）" if t.get("keep_source") else t.get("dst", "")
-            gl[N(t["src"]).lower()] = ("术语", dst, t.get("note", ""))
+            for s in term_sources(t):
+                gl[N(s).lower()] = ("术语", dst, t.get("note", ""))
     return gl
 
 
