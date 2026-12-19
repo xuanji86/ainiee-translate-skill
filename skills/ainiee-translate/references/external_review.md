@@ -18,6 +18,8 @@
 
 ## 收回来
 
+有 Codex 时优先走双判协商（`references/dual_review.md`）：`review import` → `pre` → `segs` → Opus Challenger → `dual merge --proposer codex` → 协商 → `dual finish` → `final` → `batch apply --source dual`。下面是不协商、由用户过目的旧做法。
+
 ```bash
 <PFX> -m ainiee_translate.review import work/cache.json their_findings.jsonl --group x --source codex --run codex-1
 <PFX> -m ainiee_translate.review pre    work/cache.json --run codex-1 work/review/codex-1/findings_x.jsonl
