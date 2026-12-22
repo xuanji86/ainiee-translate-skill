@@ -1,5 +1,6 @@
 import json
 import os
+import re
 
 import pytest
 
@@ -130,3 +131,54 @@ def test_run_codex_runs_each_prompt(tmp_path):
     p.write_text("hi")
     assert dual.run_codex([str(p)], codex=str(fake)) == 0
     assert (tmp_path / "a.log.txt").exists()
+
+
+FAKE_CODEX = """#!/bin/sh
+printf '%s\\n' "$@" > "$(dirname "$0")/args.txt"
+cat > /dev/null
+"""
+
+
+def test_run_codex_can_write_the_verdicts_next_to_dual(tmp_path):
+    """workspace-write only allows -C and below; judge prompts sit in review/dual/ and answer into review/."""
+    fake = tmp_path / "codex"
+    fake.write_text(FAKE_CODEX)
+    fake.chmod(0o755)
+    d = tmp_path / "review" / "cx-1" / "dual"
+    d.mkdir(parents=True)
+    (d / "judge_g1.md").write_text("hi")
+    assert dual.main(["run-codex", str(d / "judge_g1.md"), "--codex", str(fake), "--model", "m-1", "--effort", "xhigh"]) == 0
+    args = (tmp_path / "args.txt").read_text().splitlines()
+    assert args[args.index("-C") + 1] == str(d.parent)
+    assert args[args.index("-m") + 1] == "m-1" and "model_reasoning_effort=xhigh" in args
+    other = tmp_path / "x.md"                                   # a prompt outside dual/ keeps its own directory
+    other.write_text("hi")
+    assert dual.main(["run-codex", str(other), "--codex", str(fake)]) == 0
+    args = (tmp_path / "args.txt").read_text().splitlines()
+    assert args[args.index("-C") + 1] == str(tmp_path)
+    assert "-m" not in args and "model_reasoning_effort=high" in args
+
+
+def test_codex_reads_the_final_text_then_negotiates(tmp_path, make_project):
+    cache, paths, _ = _setup(tmp_path, make_project, [], opus=[])
+    dual.main(["read-pack", cache, "--size", "2"])
+    md = open(paths.f("dual/read_cx-1.md"), encoding="utf-8").read()
+    assert paths.f("dual/read_cx-1.jsonl") in md and '{"end":2,' in md and not re.search(r"\{[A-Z]+\}", md)
+    assert "# 2\nEN four <i>five</i> six\nZH 四 <i>五</i> 六\n" in open(paths.f("dual/read_cx-1.txt"), encoding="utf-8").read()
+    with pytest.raises(SystemExit, match="already has a read"):
+        dual.main(["read-pack", cache])
+    review.write_jsonl(paths.f("dual/read_cx-1.jsonl"), [
+        {"text_index": 1, "category": "A", "severity": 2, "offending": "二", "source_evidence": "two", "proposed": "两", "reason": "r"},
+        {"end": 2, "issues": 1}])
+    with pytest.raises(SystemExit, match=r"read_cx-2.jsonl: no file"):       # a part that never ran is not a clean read
+        dual.main(["read-collect", cache])
+    assert not os.path.exists(paths.f("findings_cx.jsonl"))
+    review.write_jsonl(paths.f("dual/read_cx-2.jsonl"), [{"end": 3, "issues": 0}])
+    dual.main(["read-collect", cache])
+    f = review.read_jsonl(paths.f("findings_cx.jsonl"))
+    assert [(x["id"], x["source"], x["source_evidence"]) for x in f] == [("cx-001", "codex", "two")]
+    os.makedirs(os.path.join(paths.root, "prompts"))                          # on into the existing Challenger + negotiation
+    open(os.path.join(paths.root, "prompts", "challenger.md"), "w").write("{N}")
+    assert review.main(["bundle", cache, "cx", "--role", "challenger", "--strict"]) == 0
+    review.write_jsonl(paths.f("verdicts_cx.jsonl"), [{"id": "cx-001", "verdict": "accept", "reason": "ok"}])
+    assert dual.merge(paths, ["cx"], proposer="codex") == {"agreed": 1, "open": 0, "missing": 0}

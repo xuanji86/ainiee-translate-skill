@@ -173,7 +173,7 @@ def test_blind_and_hints(tmp_path, make_project):
     assert h[0]["source_text"] == "four <i>five</i> six" and h[0]["flags"][0]["id"] == "g1-b001"
 
 
-def test_coverage_needs_a_verdict_for_every_segment(tmp_path, make_project):
+def test_coverage_takes_problems_only_and_needs_an_end_row(tmp_path, make_project):
     cache = _project_dir(tmp_path, make_project)
     paths = review.Paths(cache)
     os.makedirs(paths.groups)
@@ -188,27 +188,31 @@ def test_coverage_needs_a_verdict_for_every_segment(tmp_path, make_project):
         raise AssertionError("empty --dir accepted")
     except SystemExit as e:
         assert e.code == 2
-    rows = [{"text_index": i, "verdict": "ok"} for i in ids[2:]]
-    rows += [{"text_index": 2, "verdict": "issue", "kind": "omission", "source_quote": "six", "note": "没译"},
-             {"text_index": 2, "verdict": "issue", "kind": "omission", "source_quote": "seven", "note": "原文没有这个词"},
-             {"text_index": 2, "verdict": "issue", "kind": "addition", "note": "缺 quote"},
-             {"text_index": 99, "verdict": "ok"}]
+    good = {"text_index": 2, "kind": "omission", "source_quote": "six", "note": "没译"}
+    rows = [good,
+            {"text_index": 2, "kind": "omission", "source_quote": "seven", "note": "原文没有这个词"},
+            {"text_index": 2, "kind": "addition", "note": "缺 quote"},
+            {"text_index": 99, "kind": "omission", "source_quote": "six", "note": "没有这一段"},
+            {"text_index": ids[0], "verdict": "ok"}]
     review.write_jsonl(paths.f("read_g1.jsonl"), rows)
-    assert review.coverage(paths, ["g1"]) == 4            # invented quote, missing quote, unknown index, segment 1 unread
+    assert review.coverage(paths, ["g1"]) == 5            # no end row, invented quote, missing quote, unknown index, an ok row
     rep = json.load(open(paths.f("coverage.json"), encoding="utf-8"))["g1"]
-    assert rep["missing"] == [ids[0]] and rep["issue_segments"] == 1 and "unanswered" not in rep
+    assert rep["finished"] is False and rep["issue_segments"] == 1 and "unanswered" not in rep
     pairs = json.load(open(paths.f("pairs_g1.json"), encoding="utf-8"))
     assert [p["text_index"] for p in pairs] == [2] and pairs[0]["issues"][0]["source_quote"] == "six"
-    review.write_jsonl(paths.f("read_g1.jsonl"), rows[:-3] + [{"text_index": ids[0], "verdict": "ok"}])
+    review.main(["coverage", cache, "g1", "--todo"])
+    todo = json.load(open(os.path.join(paths.groups, "read_g1.json"), encoding="utf-8"))
+    assert [r["text_index"] for r in todo] == ids                                       # an unfinished read marks nothing as read
+    for end in ({"end": ids[0], "issues": 1}, {"end": ids[-1], "issues": 2}):           # stopped early / rows lost
+        review.write_jsonl(paths.f("read_g1.jsonl"), [good, end])
+        assert review.coverage(paths, ["g1"]) == 1
+    review.write_jsonl(paths.f("read_g1.jsonl"), [good, {"end": ids[-1], "issues": 1}])
     assert review.main(["coverage", cache, "g1"]) == 0
     review.main(["coverage", cache, "g1", "--todo"])                                    # a later pass: only the
-    todo = json.load(open(os.path.join(paths.groups, "read_g1.json"), encoding="utf-8"))  # segment not judged ok
+    todo = json.load(open(os.path.join(paths.groups, "read_g1.json"), encoding="utf-8"))  # segment with an open issue
     assert [r["text_index"] for r in todo] == [2]
-    keep = review.read_jsonl(paths.f("read_g1.jsonl"))
-    review.write_jsonl(paths.f("read_g1.jsonl"), [r for r in keep if r["text_index"] == 2])
-    assert review.coverage(paths, ["g1"]) == 0                                          # ok rows carried over
-    assert json.load(open(paths.f("coverage.json"), encoding="utf-8"))["g1"]["carried"] == 2
-    review.write_jsonl(paths.f("read_g1.jsonl"), keep)
+    review.write_jsonl(paths.f("read_g1.jsonl"), [good, {"end": 2, "issues": 1}])
+    assert review.coverage(paths, ["g1"]) == 0                                          # end = last segment of that list
     review.write_jsonl(paths.f("findings_g1.jsonl"), [{"id": "g1-001", "text_index": ids[0]}])
     review.coverage(paths, ["g1"])
     assert json.load(open(paths.f("coverage.json"), encoding="utf-8"))["g1"]["unanswered"] == [2]

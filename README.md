@@ -5,7 +5,7 @@
 **Agent 原生的长篇翻译管线** —— 让编码 agent 本身当翻译引擎，端到端译完一本书。
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.24.0-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
+[![Version](https://img.shields.io/badge/version-1.25.0-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
 [![Python](https://img.shields.io/badge/python-%E2%89%A53.12-blue.svg)](pyproject.toml)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2.svg)](https://claude.com/claude-code)
 [![Codex](https://img.shields.io/badge/Codex-compatible-333.svg)](skills/ainiee-translate/references/codex-tools.md)
@@ -27,7 +27,7 @@
 | 计费 | 按 token 付费 | 走 agent 的订阅额度，不调用任何外部翻译 API |
 | 术语一致性 | 每批各自为政，易漂移 | 全书共用一张**锁定词汇表**，机械校验 |
 | 中断恢复 | 自行处理 | 状态驱动（`translation_status`），重跑自动续上 |
-| 富文本 | 常被压平 | 斜体/粗体按源书写法还原；epub 段内的链接、脚注号、锚点、行内图片用 `⟦n⟧` 占位符保护 |
+| 富文本 | 常被压平 | 斜体/粗体按源书写法还原；epub 段内的链接、脚注号、锚点、行内图片、换行（诗行）用 `⟦n⟧` 占位符保护 |
 | 质量兜底 | 无 | 写回闸门（空译 / 标记不成对 / 占位符不符即拒收）+ `verify` + `audit` + `scan`（五种模式）+ 对抗性审核 + 时间戳备份 |
 
 ## 安装
@@ -246,7 +246,7 @@ project     list [--ainiee-cache-dir D]
 export      --cache C --output O --input I [--finalize [--allow-partial]] [--title T] [--name N] [--deliver PATH]
 verify      <cache> <locked> [--json] [--out F] [--baseline F] [--write-baseline F]
 scan        <cache> [--locked L] [--mode discover|terms|strays|merges|pending|all]
-            [--min-merge-len N] [--min-count N] [--json] [--out F] [--top N]
+            [--min-merge-len N] [--min-count N] [--all-words] [--json] [--out F] [--top N]
 audit       <cache> [--out F] [--json] [--allow-tag-mismatch] [--samples N]
 repair      <cache> [--apply] [--list-marked] [--limit N]
 precedents  <cache> --for SRC_JSON… [--locked L] [--out F] [--title T]
@@ -254,7 +254,8 @@ progress    [cache] [--par D] [--stall 秒] [--watch|--once|--line|--json|--serv
             [--open] [--out F] [--interval 秒]
 review      （除 dual-merge 外都接受 [--dir DIR] [--run RUN]）
             rules <cache> GROUP… [--locked L] [--examples MD…]
-            blind <cache> GROUP…  |  hints <cache> FLAGS_JSONL…  |  coverage <cache> GROUP…
+            blind <cache> GROUP…  |  hints <cache> FLAGS_JSONL…  |  coverage <cache> GROUP… [--todo]
+            bundle <cache> GROUP --role reviewer|challenger [--strict]  |  artifacts <cache> GROUP…
             check <cache> GROUP… [--file F]
             pre <cache> FINDINGS_JSONL…
             segs <cache> FINDINGS_PRE_JSONL… [--mode all|tier|slim] [--tier] [--min-sev N] [--sample F]
@@ -268,6 +269,8 @@ review      （除 dual-merge 外都接受 [--dir DIR] [--run RUN]）
             log <cache> --stage S [--group G] [--model M] [--agent A] [--file F] [--note N]
                 [--tokens N] [--segments N]  |  ledger <cache>
 ```
+
+`dual`（`judge-pack` / `run-codex [--model M] [--effort high]` / `merge` / `neg-pack` / `neg-collect` / `finish` / `read-pack` / `read-collect`）见 [`dual_review.md`](skills/ainiee-translate/references/dual_review.md)。
 
 `verify` / `scan` / `audit` 默认向 stdout 打摘要；脚本解析请加 `--json`。`batch write` / `apply` / `polish write` 接受多个 JSON 或 JSONL 文件。
 
@@ -344,7 +347,7 @@ glossary.locked.json # 锁定词汇表 {characters, terms, non_translate}
 | `terms` | **反向漏译**——词汇表有译名的术语，个别段却留成原文 |
 | `strays` | **幻觉插入**——译文里出现、原文却没有的拉丁 token（凭空错名）|
 | `merges` | 丢空格的粘连词（超长拉丁串 / camelCase 跳变）|
-| `pending` | **开译前**：未译部分里反复出现、已译部分没有、表里也没有的新词，先定名再分组 |
+| `pending` | **开译前**：未译部分里反复出现、已译部分没有、表里也没有的专名和生造词，先定名再分组；普通英文词默认滤掉（`--all-words` 全列） |
 
 `--mode all` = 前四种。
 
@@ -365,7 +368,7 @@ glossary.locked.json # 锁定词汇表 {characters, terms, non_translate}
 | Challenger | 奖励否决：原译没错 / 违反红线 / 引入新错 / 纯偏好 → reject | `verdicts_X.jsonl` |
 | Consistency auditor | 只读术语清单，判同一原文词该不该一个译法 | `findings_D.jsonl` |
 
-主控只跑机械半边：`batch split --stage review` 切组 → `review rules`（每组的词汇表/裁定切片）→ `blind` / `hints` → `coverage --todo` / `coverage`（逐段对读台账：每段都要有 ok 或问题结论，引文原样；第二轮起只读改过的段）→ Reviewer 写完跑只读的 `review check` 自检 → `review pre` 闸门（字段类型与 `severity` 1/2/3、id 不重复、`offending` 在现译中恰好一次、红线改动即拒、定稿术语只加不删（按出现次数计，词汇表 `a/b` 多译法逐个算）、标记成对、不动拉丁 token；finding 的 `flags` 只认本组盲读文件里**同一段**的 flag，其余清掉）→ `review segs --mode slim`（A/B 全部送 Challenger，有盲读佐证的 C/D 直接进过目表）→ `review stats` 复核否决率 → `review final`（A/B 进 `apply_X.json` → `batch apply`；C/D 进 `review_ALL.md` 给人勾选 → `review pick`）。第二轮起加 `--run <名>`，各轮文件互不撞名。
+主控只跑机械半边：`batch split --stage review` 切组 → `review rules`（每组的词汇表/裁定切片）→ `blind` / `hints` → `coverage --todo` / `coverage`（对读：只写有问题的段，引文原样，末尾要有结束行；第二轮起只读改过的段）→ `artifacts`（按文件核对各组产物是否齐）→ Reviewer 写完跑只读的 `review check` 自检 → `review pre` 闸门（字段类型与 `severity` 1/2/3、id 不重复、`offending` 在现译中恰好一次、红线改动即拒、定稿术语只加不删（按出现次数计，词汇表 `a/b` 多译法逐个算）、标记成对、不动拉丁 token；finding 的 `flags` 只认本组盲读文件里**同一段**的 flag，其余清掉）→ `review segs --mode slim`（A/B 全部送 Challenger，有盲读佐证的 C/D 直接进过目表）→ `review stats` 复核否决率 → `review final`（A/B 进 `apply_X.json` → `batch apply`；C/D 进 `review_ALL.md` 给人勾选 → `review pick`）。第二轮起加 `--run <名>`，各轮文件互不撞名。
 
 先在人工校对过的章节上 `review benchmark` + `score` 打分再铺全书（试点书：召回 71–75%、Challenger 精度 87–91%）。协议、红线配置、prompt 模板见 [`adversarial_review.md`](skills/ainiee-translate/references/adversarial_review.md) / [`review_taxonomy.md`](skills/ainiee-translate/references/review_taxonomy.md) / [`review_prompts.md`](skills/ainiee-translate/references/review_prompts.md)。
 

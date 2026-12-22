@@ -10,6 +10,16 @@
 > **Codex**：下文的「subagent / Agent 工具」读作 `spawn_agent`（需在 `~/.codex/config.toml` 设 `[features] multi_agent = true`），
 > 结果用 `wait` 收、`close_agent` 释放；完整工具名对照见 `references/codex-tools.md`。铁律不变。
 
+## 首选：Workflow
+
+Claude Code 下翻译阶段**默认用 Workflow** 跑 `references/parallel_workflow.js`，不逐个派 Agent。逐个派时每个代理回报都会唤醒主控、把整段主会话重读一遍：归乡 7 个代理各回报一次，每次重读约 39 万 token，合计约为翻译成本的 16%。
+
+1. 主控跑 `scan --mode pending` 定新词 → `batch split` → `batch bundle`（见下「推荐做法」1、2）。
+2. `Workflow({ scriptPath: <parallel_workflow.js 的副本>, args: { proj, pfx, groups: ["1","2",…], model: "opus" } })`。每组 translate → validate → 不过则重派一次，主控只收一次结果。
+3. 主控对返回的 `write_files` 跑 `merge-newterms` 预览、一次 `batch write`、`verify` / `scan`；`failed` 里的组单独补。写 `cache.json` 仍只有主控。
+
+下面的手工派发（步骤 4、5）只在没有 Workflow 时用（Codex，或工具不可用）。
+
 ## 何时用
 
 - 书很大（数百段以上）、章节之间相互独立。
@@ -39,8 +49,9 @@
 
 1. **开译前定新词**：`scan cache.json --locked glossary.locked.json --mode pending` 列出未译部分里反复出现、已译部分没有、
    表里也没有的词（按「集中出现」排序，新物种/装置/头衔排前，包括小写的新物种名）。先定名进表，否则每组各起一个译名。
+   默认只列专名和生造词，普通英文词按系统词表滤掉（归乡 1686 → 155 条），stderr 报滤掉几个；由普通词构成的新物种/装置名（如 skimmer）会一起滤掉，拿不准时加 `--all-words` 看全表。
 2. **bundle 派发**：`batch bundle cache.json par/grp_*_src.json --include work/user_prompt.md` 给每组写一个 `bundle_N.md`
-   （交付约定 + `state card` 规则卡 + 本组词汇表 TSV + 前文 + 原文 JSON lines）。agent 的 prompt 只需一句「读 bundle_N.md 并照做」：
+   （交付约定 + `state card` 规则卡 + 本组词汇表 TSV + 前文 + 原文 JSON lines）。`--include` 的文件里标题含「生词查证」「翻译范围」的小节自动略去：那是主控的活，原文件不动。agent 的 prompt 只需一句「读 bundle_N.md 并照做」：
    **读一次、Write 一次、不回读不自校**——每多一次工具调用就把整段上下文再发一遍，这是 agent token 的大头。
 3. **新词带译法**：`newterms_N.txt` 每行 `原文<TAB>译法`（保留原文写 `原文<TAB>原文`；`原文 => 译法` / `原文 -> 译法` 也认）。`glossary merge-newterms`（不带 --apply）
    先预览：同一原文两组译法不同、或某组译法与表内已有译法不同（表里保留原文的人名被音译也算）→ `CONFLICT`，**写回前**在 trans 文件里统一，再 `--apply`。
@@ -103,7 +114,7 @@ done
 每组一行：`running` / `stalled`（>180 秒没 append）/ `ready`（可写回）/ `needs_fix` / `written`，附速率与 ETA。它同时把一行摘要写进 `~/.ainiee-translate/progress.line` 供 statusline 显示（见 SKILL.md 附录 D）。
 没有终端分屏（Claude Code Desktop）就用 `--serve 8765 --open` 开本地网页；要在手机上看就用 Artifact 看板：主控在**每次收到 subagent 完成通知**和**每波写回后**跑 `progress --json --out <PROJ>/work/progress_snapshot.json`，再 `write_db` 到 `progress/current`（附录 D）。
 
-### 4. 并发派发 subagent（同一条消息里发多个 Agent 调用；一波 ~5–8 个）
+### 4. 没有 Workflow 时：并发派发 subagent（同一条消息里发多个 Agent 调用；一波 ~5–8 个）
 
 Agent 调用带 `subagent_type: "ainiee-translate:worker"` 和 `model`。整波同时发时先发 1 个，等它开始干活再发其余的，后面的才能命中前缀缓存。
 
@@ -194,9 +205,3 @@ Agent 调用带 `subagent_type: "ainiee-translate:worker"` 和 `model`。整波�
 - **Opus**：样章（模式 A）、BOOK_BIBLE 抽取的复核、最终一致性通读与 reconcile。
 - **Sonnet**：正文各组翻译。术语一致性靠瘦身词汇表 + validate/verify 机械保证，不靠模型档次。
 - 想要与样章同等的文学质量，再让 subagent 继承父级模型。
-
-## 用 Workflow 固化整条流水线（可选）
-
-`references/parallel_workflow.js` 是一份 Workflow 脚本模板：主控先跑 `batch split` + `glossary filter` 得到组清单，
-把组号数组作为 `args` 传入；脚本对每组 `pipeline(translate → validate → 若不过则重派一次)`，
-全部通过后返回可写回的文件清单，主控再一次 `batch write`。写回与 verify 仍留在主控手里（prod 数据只经一个入口）。

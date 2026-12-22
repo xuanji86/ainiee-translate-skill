@@ -44,13 +44,13 @@ def mark_for(tag: Tag) -> str | None:
     return None
 
 
-# 链接 / 锚点占位符：段内的脚注引用、<a href>、带 id 的锚点、行内图片在
+# 链接 / 锚点 / 换行占位符：段内的脚注引用、<a href>、带 id 的锚点、行内图片、<br/>（诗行）在
 # source_text 里写成 ⟦n⟧（整个元素，不译）或 ⟦n⟧…⟦/n⟧（元素包住的文字照译），
 # 原 HTML 存在 extra["epub_tokens"]，导出时只有这些存档片段会还原成标签。
 TOKEN_RE = re.compile(r"⟦/?\d+⟧")
 _ONLY_TOKENS = re.compile(r"(?:\s*⟦\d+⟧)+\s*")
 _NOTE_LABEL = re.compile(r"[\[(]?(?:\d{1,3}|[a-z]|[*†‡§¶#※⁎⁑⁂]{1,3}|[¹²³⁴⁵⁶⁷⁸⁹⁰]{1,3})[\])]?\.?")
-_ATOMIC_TAGS = ("img", "image", "svg")
+_ATOMIC_TAGS = ("img", "image", "svg", "br")
 
 
 def _has_link_or_anchor(tag: Tag) -> bool:
@@ -135,6 +135,8 @@ def _extract(html: str, tokens) -> str:
             tokens[n], tokens["/" + n] = _open_tag(node), f"</{node.name}>"
             inner = "".join(walk(c, depth + 1) for c in node.children)
             return f"⟦{n}⟧{inner}⟦/{n}⟧"
+        if node.name == "br":       # 不出占位符时（ncx、repair）至少留个空格，别把两行粘成一个词
+            return " "
         inner = "".join(walk(c, depth + 1) for c in node.children)
         mark = mark_for(node)
         if tokenize and mark is None and _ONLY_TOKENS.fullmatch(inner):

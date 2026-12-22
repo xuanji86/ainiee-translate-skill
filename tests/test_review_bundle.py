@@ -38,8 +38,7 @@ def test_reviewer_bundle_runs_hints_and_coverage_and_inlines_everything(tmp_path
         {"id": "g1-b001", "text_index": 2, "quote": "四", "why": "怪", "severity": 2},
         {"id": "g1-b002", "text_index": 2, "quote": "八", "why": "not in text"}])
     review.write_jsonl(paths.f("read_g1.jsonl"), [
-        {"text_index": 1, "verdict": "ok"}, {"text_index": 3, "verdict": "ok"},
-        {"text_index": 2, "verdict": "issue", "kind": "omission", "source_quote": "five", "note": "漏"}])
+        {"text_index": 2, "kind": "omission", "source_quote": "five", "note": "漏"}, {"end": 3, "issues": 1}])
     assert _main(cache, paths, "bundle", "g1", "--role", "reviewer") == 0
     out = capsys.readouterr().out
     assert "BUNDLE" in out and "WARN" not in out
@@ -154,3 +153,43 @@ def test_check_says_what_tripped_the_gate(tmp_path, make_project, capsys):
     assert "g1-001: gate E_settled_removed: drops settled ['六']" in out
     assert "g1-002: gate name_touch: Latin tokens differ (removed [], added ['One'])" in out and "latin_change" in out
     assert "g1-003: gate ambiguous(0): offending is not in this segment's ZH" in out
+
+
+def test_strict_bundle_and_artifacts_go_by_the_files(tmp_path, make_project, capsys):
+    """Homecoming: two groups never got a pair-read file and the workflow still reported them done."""
+    cache, paths = _setup(tmp_path, make_project)
+
+    def run(*args):
+        capsys.readouterr()
+        rc = _main(cache, paths, *args)
+        return rc, capsys.readouterr().out
+
+    rc, out = run("bundle", "g1", "--role", "reviewer", "--strict")
+    assert rc == 1 and out.startswith("MISSING blind pair") and not [f for f in os.listdir(paths.dir) if f.startswith("bundle_")]
+    review.write_jsonl(paths.f("flags_g1.jsonl"), [])
+    review.write_jsonl(paths.f("read_g1.jsonl"), [{"text_index": 1, "kind": "omission", "source_quote": "two", "note": "漏"}])
+    assert run("bundle", "g1", "--role", "reviewer", "--strict")[1].startswith("MISSING pair")      # written, but not finished
+    review.write_jsonl(paths.f("read_g1.jsonl"), [{"end": 3, "issues": 0}])
+    assert run("bundle", "g1", "--role", "reviewer", "--strict")[0] == 0
+    assert run("bundle", "g1", "--role", "challenger", "--strict")[1].startswith("MISSING reviewer")
+    rc, out = run("artifacts", "g1", "D")
+    assert rc == 1 and "[g1] MISSING reviewer" in out and "[D] MISSING consistency" in out
+    review.write_jsonl(paths.f("findings_g1.jsonl"), [
+        {"id": "g1-001", "text_index": 1, "category": "B", "severity": 2, "offending": "二", "proposed": "贰", "reason": "r"}])
+    review.write_jsonl(paths.f("findings_D.jsonl"), [])
+    assert "[g1] MISSING challenger" in run("artifacts", "g1", "D")[1]
+    run("bundle", "g1", "--role", "challenger", "--strict")
+    review.write_jsonl(paths.f("verdicts_g1.jsonl"), [])
+    assert "[g1] MISSING challenger" in run("artifacts", "g1")[1]                                    # a verdict is owed
+    review.write_jsonl(paths.f("verdicts_g1.jsonl"), [{"id": "g1-001", "verdict": "accept", "reason": "ok"}])
+    assert run("artifacts", "g1", "D") == (0, "[g1] OK\n[D] OK\n")
+
+
+def test_hints_drops_severity_1(tmp_path, make_project):
+    cache, paths = _setup(tmp_path, make_project)
+    review.write_jsonl(paths.f("flags_g1.jsonl"), [
+        {"id": "g1-b001", "text_index": 1, "quote": "一", "why": "可改可不改", "severity": 1},
+        {"id": "g1-b002", "text_index": 1, "quote": "二", "why": "别扭", "severity": 2}])
+    review.hints(paths, [paths.f("flags_g1.jsonl")])
+    assert [f["id"] for f in json.load(open(paths.f("hints_g1.json")))[0]["flags"]] == ["g1-b002"]
+    assert review.read_jsonl(paths.f("rejected_flags_g1.jsonl"))[0]["_reject"] == "severity_1"

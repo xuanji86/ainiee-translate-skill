@@ -105,3 +105,26 @@ def test_untranslated_terms_with_a_glossary_larger_than_the_regex_cache():
              {"text_index": 3, "translation_status": 1, "source_text": "The Coastguard left.", "translated_text": "海岸警卫队走了。"}]
     got = {r["src"]: r["segments"] for r in scan.find_untranslated_terms(items, locked)}
     assert got == {"Coastguard": [1], "Smith’s Yard": [2]}      # whole words only: "guard" inside Coastguard is no hit
+
+
+def test_pending_hides_ordinary_english_by_default(tmp_path, make_project, capsys, monkeypatch):
+    from ainiee_translate import cache_io
+    words = tmp_path / "words"
+    words.write_text("Harry\nharry\nstare\nbig\nparty\ntry\nbear\nship\ndeck\nthe\nat\nand\nin\n")
+    monkeypatch.setattr(scan, "WORD_LISTS", (str(words),))
+    monkeypatch.setattr(scan.ordinary_words, "__defaults__", ((str(words),),))
+    src = "The bigger parties stared, trying to find Harry and Harry's nanogel; the bear stared at Harry in the holodeck."
+    proj = make_project(sources=[src] * 3)
+    p = str(tmp_path / "cache.json")
+    cache_io.save_cache(proj, p)
+    scan.main([p, "--mode", "pending", "--json"])
+    cap = capsys.readouterr()
+    import json
+    got = {r["token"] for r in json.loads(cap.out)["pending_terms"]}
+    assert got == {"harry", "nanogel", "holodeck"} and "ordinary English word(s) hidden" in cap.err
+    scan.main([p, "--mode", "pending", "--json", "--all-words"])
+    assert {"stared", "parties", "bigger", "nanogel"} <= {r["token"] for r in json.loads(capsys.readouterr().out)["pending_terms"]}
+    monkeypatch.setattr(scan.ordinary_words, "__defaults__", ((str(tmp_path / "none"),),))   # no word list: say so, hide nothing
+    scan.main([p, "--mode", "pending", "--json"])
+    cap = capsys.readouterr()
+    assert "no word list" in cap.err and "stared" in cap.out

@@ -29,6 +29,7 @@ import re
 
 from . import cache_io, helpers
 from .batch import chapters
+from ._vendor.ModuleFolders.Domain.FileReader.EpubReader import TOKEN_RE
 from ._vendor.ModuleFolders.Service.Cache.CacheItem import TranslationStatus
 
 _TAGS = re.compile(r"</?[a-z]+>", re.I)
@@ -55,7 +56,7 @@ CONTINUATION_WORDS = 200   # a prose file this long after a story file is story 
 
 def _first(items) -> str:
     for it in items:
-        t = _TAGS.sub("", it.source_text or "").strip()
+        t = TOKEN_RE.sub(" ", _TAGS.sub("", it.source_text or "")).strip()   # "⟦1⟧PART⟦2⟧ONE" is a heading too
         if t:
             return t
     return ""
@@ -106,7 +107,7 @@ def _story_before(rows):
 
 
 def _key(text: str) -> str:
-    return re.sub(r"[\W_]+", "", _TAGS.sub("", text or "")).lower()
+    return re.sub(r"[\W_]+", "", TOKEN_RE.sub("", _TAGS.sub("", text or ""))).lower()
 
 
 def _own_excerpts(rows, drop):

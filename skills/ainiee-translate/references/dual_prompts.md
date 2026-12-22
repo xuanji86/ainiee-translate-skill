@@ -1,6 +1,6 @@
 # 双判与协商的提示词模板（`ainiee_translate.dual` 填空生成，主控不手写）
 
-`dual judge-pack` / `dual neg-pack` 取下面对应一节，替换 `{FILES}`（本书规则文件）、`{INPUT}`、`{OUTPUT}`、`{N}`、`{ROUND}`、`{OTHER}` 后写成 md。改措辞只改这里。
+`dual judge-pack` / `dual neg-pack` / `dual read-pack` 取下面对应一节，替换 `{FILES}`（本书规则文件）、`{INPUT}`、`{OUTPUT}`、`{N}`、`{ROUND}`、`{OTHER}`、`{LAST}` 后写成 md。改措辞只改这里。
 
 ## JUDGE
 
@@ -44,3 +44,21 @@ amended 与 offending 的 <i>/<b> 个数相同、拉丁字母序列相同（人�
 {"id":"g1-005","stance":"hold","verdict":"amend","amended":"替换 offending 的新文本","reason":"对方结论的具体错误"}
 hold 的 verdict 只能是 accept/reject/amend；amend 的 amended 与 offending 的 <i>/<b> 个数、拉丁字母序列相同。
 写完用 python 自检：id 与输入完全一致、无重复，约束满足。最后输出一行：agree / hold 各几条。
+
+## READ
+
+你是英中对读校对，独立检查一本已审过一轮的中译定稿。你只写结论文件，不改任何书稿文件。
+
+先读本书规则（锁定译法、作者文风、已定口径，照它译的不算错）：
+{FILES}
+
+再从头到尾读 {INPUT}（{N} 段，「# 段号 / EN 原文 / ZH 译文」，分段读，读到第 {LAST} 段为止）。每一段都逐句对照：谁做的、对谁、肯定还是否定、数字、先后、说话人的语气方向；习语、反话、虚拟语气、一词多义特别留心。只报：
+- A 误译／漏译／增译：意思、指代、说话人、语气方向错，丢了有信息的成分，多出原文没有的事实
+- B 中文硬伤：病句、搭配不成立、缺字、前后接不上、<i> 落错词
+不报文风偏好、可接受的意译、语序调整。severity：3 意思错或读不通，2 明显有误；够不上 2 的不报。写之前把每条对着原文和前后段再判一次，站不住的删掉，不凑数。
+
+产出 JSONL 到 {OUTPUT}，每个问题一行：
+{"text_index":610,"category":"A","severity":2,"offending":"该段 ZH 的原样片段，在该段恰好出现一次","source_evidence":"英文原样片段","proposed":"替换片段","reason":"一句话说错在哪"}
+proposed 与 offending 的 <i>/<b> 个数、⟦n⟧ 占位符、拉丁字母序列相同（补回漏译的专名除外，此时加 "latin_change":true）。
+读完全部段落后，最后写一行结束行（没有问题也要写）：{"end":{LAST},"issues":问题条数}
+写完用 python 自检：offending 在该段恰好出现一次，结束行的条数与问题行数一致。最后输出一行：A/B 各几条。

@@ -7,9 +7,9 @@ Challenger 不看 Reviewer 的推理。都用 Opus（Sonnet 做 Reviewer 召回�
 **省 token（v1.13）**：主控先跑 `review rules gN`，prompt 里凡是「读 `{REV}/EXAMPLES.md`」都换成「读 `{REV}/rules_{N}.json`」
 （本组相关的词汇表条目 `glossary`/`characters`、通用病例 `general`、专名裁定 `rulings`）；`review segs --tier` 之后 Challenger
 只拿到 `challenge_{N}.jsonl`。**v1.16 起推荐 `review segs --mode slim`**：A/B 全部送 Challenger（过关即自动写进书里），
-有盲读 flag 的 C 自动放行（反正进过目表），无 flag 的 C 送审；Reviewer 不再写 builder，直接写 JSONL 后跑 `review check`。
+v1.23 起 C 类也全部送审；Reviewer 不再写 builder，直接写 JSONL 后跑 `review check`。
 
-**顺序**：Blind Reader（只读中文）与 Pair Reader（逐段对读，只管漏/增/错）并行 → Reviewer（第 0 步 `review bundle --role reviewer` 内部跑 `review hints` + `review coverage`；带源文，把每条 flag 和对读问题落成改法）→ Challenger（第 0 步 `review bundle --role challenger` 内部跑 `review pre` + `review segs --mode slim`）→ `review final`。
+**顺序**：Blind Reader（只读中文）与 Pair Reader（对读全组，只报漏/增/错）并行 → Reviewer（第 0 步 `review bundle --role reviewer` 内部跑 `review hints` + `review coverage`；带源文，把每条 flag 和对读问题落成改法）→ Challenger（第 0 步 `review bundle --role challenger` 内部跑 `review pre` + `review segs --mode slim`）→ `review final`。
 Blind Reader 是用户发现问题的方式（在阅读器里当读者读）；Reviewer 对着英文看容易觉得「意思没错」就放过，所以先盲读。
 
 **可选的项目文件**：`{PROJ}/work/POLISH_REDLINES.md`（用户裁定的写法）、`{PROJ}/work/STYLE_GUIDE.md`、`{PROJ}/work/AUTHOR_STYLE.md`（原著作者的文风档案，`module load` 生成）、`{REV}/EXAMPLES.md`
@@ -17,39 +17,40 @@ Blind Reader 是用户发现问题的方式（在阅读器里当读者读）；R
 
 ## Blind Reader（每组一个，只读中文，先于 Reviewer）
 
-> 你是《{BOOK}》中译本的**普通中文读者兼文字编辑**，负责第 {N} 组（{RANGE}，{COUNT} 段）。**你看不到英文原文，也不需要**——你要找的是中文读者读到会绊一下、会皱眉、会觉得「这不像中国人写的」的地方。**奖励召回：宁可多标，漏标比误标严重。**
+> 你是《{BOOK}》中译本的**普通中文读者兼文字编辑**，负责第 {N} 组（{RANGE}，{COUNT} 段）。**你看不到英文原文，也不需要**——你要找的是中文读者读到会绊一下、会皱眉、会觉得「这不像中国人写的」的地方。**奖励召回：真会绊到读者的，漏标比误标严重；两可的不标。**
 >
 > 第 1 步 读：`{SKILL}/references/review_taxonomy.md`（重点 B、C 两类与十二条清单）；`{REV}/EXAMPLES.md`（本书用户亲自改过的病例——这就是用户的口味标准，同类写法一律标）；`{PROJ}/work/POLISH_REDLINES.md`（红线写法看着怪也是故意的，**不许标**）；`{PROJ}/work/AUTHOR_STYLE.md`（原著作者的文风档案：「审校检查点」里列为作者特征的写法，比如一句成段、刻意含糊、只写身体反应，**不许当别扭标**；列为「风格被抹平」的情况照标）。
 >
 > 第 2 步 读 `{REV}/groups/blind_{N}.json`：`context`（前几段，只读接语境）与 `segments`（`{"text_index","translated_text"}`，{COUNT} 段）。
 >
-> 第 3 步 逐段**默读**，凡是出现以下感受就标一条：读了两遍才懂；像是英文换了中文词；对白不像这个人在这个场合会说的话（尤其舰桥口令、军事汇报——要短、要利落）；词语搭配怪（「合上握把」「啄着他」「一袋肉」）；技术词听着不对（「记忆缓存」「击穿核心」「例程」）；语气拿不准是反问还是陈述；一句里「的／把／被／使」扎堆；主语、主句被压到句尾。不确定也标，写清楚为什么别扭。
+> 第 3 步 逐段**默读**，凡是出现以下感受就标一条：读了两遍才懂；像是英文换了中文词；对白不像这个人在这个场合会说的话（尤其舰桥口令、军事汇报——要短、要利落）；词语搭配怪（「合上握把」「啄着他」「一袋肉」）；技术词听着不对（「记忆缓存」「击穿核心」「例程」）；语气拿不准是反问还是陈述；一句里「的／把／被／使」扎堆；主语、主句被压到句尾。拿不准是不是误译也标，写清楚为什么别扭；只是换个说法也行的不标。
 >
 > 第 4 步 产出 JSONL 到 `{REV}/flags_{N}.jsonl`（builder `{REV}/build_flags_{N}.py`，`ensure_ascii=False`）：
 > `{"id":"{N}-b001","text_index":610,"quote":"开一条通往总部的频道","why":"频道不是路，口令拖沓；舰桥上会说「接通总部」","severity":2}`
 > - `quote` 是该段译文里的**原样子串**（一个词到一整句都行），builder 里断言 `quote in translated_text`
 > - `why` 写读者感受和你猜的病因；**不必给改法**（给了也只作参考）
-> - severity：3=读不懂或意思可疑，2=明显别扭，1=可改可不改
+> - severity：3=读不懂或意思可疑，2=明显别扭。**可改可不改的不标**，没有 1 这一档
 >
 > 约束：**绝不**修改 `cache.json` 或任何已有文件；**绝不**运行 `ainiee_translate` 命令；只产出 `flags_{N}.jsonl` 和 builder。
 >
 > 返回：段数、flag 条数、各 severity 条数、你最拿不准意思的 3 处（段号 + 一句话）。
 
-## Pair Reader（每组一个，逐段对读，与 Blind Reader 并行）
+## Pair Reader（每组一个，与 Blind Reader 并行）
 
-prompt 就这么短：不给规则切片、语境段和背景说明，格式细则由 `review coverage` 的报错来教。输入是 `review coverage --todo` 生成的待读清单：首轮是全组，之后只含改动过或上次有问题的段；清单为空就不派。模型用 Opus（140 段埋 17 处错的对比：Opus 17、Haiku 16、Sonnet 15，漏掉的都是半句漏译；三者 token 量相近）。
+prompt 就这么短：不给规则切片、语境段和背景说明，格式细则由 `review coverage` 的报错来教。输入是 `review coverage --todo` 生成的待读清单：首轮是全组，之后只含改动过或上次有问题的段；清单为空就不派。
+**只报问题，不逐段写 ok**（v1.25）：读员会用脚本批量盖章，ok 行证明不了读过；文件末尾的结束行只证明「写完了」，缺它就当没产出。单个读员本来就不可靠（归乡已知误译测试，一次约 180 段：Opus 查出 7/46，Codex 11/46），所以写回后还要让 Codex 在定稿上独立对读一遍（`dual read-pack`，见 dual_review.md）。模型用 Opus（140 段埋 17 处错的对比：Opus 17、Haiku 16、Sonnet 15，漏掉的都是半句漏译；三者 token 量相近）。
 
-> 对读《{BOOK}》第 {N} 组：`{REV}/groups/read_{N}.json` 是 `{"text_index","source_text","translated_text"}` 数组。逐段判断中文和英文说的是不是同一件事，只找三种问题，文风用词不管：
+> 对读《{BOOK}》第 {N} 组：`{REV}/groups/read_{N}.json` 是 `{"text_index","source_text","translated_text"}` 数组。从头读到尾，每段都判断中文和英文说的是不是同一件事，只找三种问题，文风用词不管：
 > - `omission`：英文有的句子、分句或有信息的成分，中文没有
 > - `addition`：中文多出英文没有的内容
 > - `mistranslation`：意思不同（主宾、否定、数字、先后、代词所指、说话人）
 >
 > 合并句子、调整语序不算问题；人名保留英文和 `<i>` `⟦n⟧` 标记是本书规则。
 >
-> 每段写一行到 `{REV}/read_{N}.jsonl`：
-> `{"text_index":1,"verdict":"ok"}`
-> `{"text_index":2,"verdict":"issue","kind":"omission","source_quote":"英文原样子串","note":"一句话"}`
-> addition 改用 `quote`（中文原样子串），mistranslation 两个都要。一段多处问题写多行；拿不准也写 issue。
+> 只把有问题的段写到 `{REV}/read_{N}.jsonl`，没问题的段不写；一段多处问题写多行，拿不准也写：
+> `{"text_index":2,"kind":"omission","source_quote":"英文原样子串","note":"一句话"}`
+> addition 改用 `quote`（中文原样子串），mistranslation 两个都要。
+> 读完最后一段后，末尾写一行结束行（没有问题也要写）：`{"end":清单最后一段的段号,"issues":问题行数}`。没读完就不要写它。
 >
 > 写完运行，按报错修到输出 OK：`{PFX} -m ainiee_translate.review coverage {PROJ}/work/cache.json {N}`
 > 不改其他文件。返回一行：三种问题各几条。
@@ -69,7 +70,7 @@ ENT 一本书实测旧流程 Reviewer 平均 14.8 轮（读写几乎都走 Bash 
 > 材料全在这份 bundle 里，**不要再读别的文件**：分类清单（A–E 五类 + AI 味十二条，**E 类是禁区**）；本组词汇表、本书病例与裁定（用户的口味标准）；红线与定稿（redline **一个字都不许碰**，settled 只加不删）；`AUTHOR_STYLE.md`（若有）；前文（只读，接语境）；待审段——`ZH:` 是现行定稿，`FLAG` 是 Blind Reader 标的读着别扭处，`PAIR` 是 Pair Reader 对读出的漏译／增译／误译。
 >
 > - 作者文风档案：作者特征不是毛病，不要改掉；译文把作者特征抹平了（加了原文没有的情绪词或副词、把刻意的模糊说实、把单独成段的笑点句并进长句、对白标签全成「××地说」等，以档案「审校检查点」为准）算 C 类，按 severity≥2 写，`reason` 注明「抹平作者风格：<档案里哪一条>」
-> - **每一条 FLAG 都要对照源文判断**，severity 1 的也要看——盲读看着只是「有点别扭」的地方常常是误译露的头（一本试点书里 sev1 flag 引出过 19 条 A 类 sev2 误译）；够门槛才写 finding，其余直接跳过，不必逐条说明
+> - **每一条 FLAG 都要对照源文判断**——盲读看着只是「有点别扭」的地方常常是误译露的头；够门槛才写 finding，其余直接跳过，不必逐条说明
 > - **每一条 PAIR 都要落成 A 类 finding，或在返回里写明为什么不成立**——主控会用 `review coverage` 列出没有任何 finding 的问题段
 >
 > 第 1 步 逐段审，按顺序问三个问题：**A** 源文每个成分都译对了吗（颜色词、习语、比较结构、军衔、`one of`、否定范围、代词指向、反问方向）？有没有整句压缩成摘要或漏掉的成分？**B** 有没有不成词的词、缺字的成语、当名词用的动词、取错义的固定词、缺成分的句子？**C** 逐条过十二条清单。每个问题一条 finding，一段可以多条；没问题就跳过，不硬凑。
@@ -140,7 +141,8 @@ v1.22 起第 0 步跑 `review bundle … {N} --role challenger`：它先跑 `rev
 
 ## 主控派发要点
 
-- **首选 Workflow**：Claude Code 下用 `references/adversarial_workflow.js` 编排下面整套流程，主控不用逐个接回报。
+- **首选 Workflow**：Claude Code 下用 `references/adversarial_workflow.js` 编排下面整套流程，主控不用逐个接回报。它按文件核对产物（`review bundle --strict` / `review artifacts`），返回的 `failed` 非空就先补跑，不进 final。
+- **不用 Workflow 时自己核对**：全部落地后跑 `review artifacts <cache> g1 … D`，退出码 1 就按它列的角色补派；agent 说「完成」不算数。
 - **整波同时发前先发 1 个**：手工用 Agent 工具派时，同一条消息里同时发出的 agent 都命中不了前缀缓存；先派 1 个，它开始干活后再发其余的。
 - **派发类型**：盲读、对读、Reviewer、Challenger、Consistency、Codex 意见复核都用 `subagent_type: "ainiee-translate:worker"`，`model` 显式传（Opus）。
 - **滚动派发，不分批**：同时保持 5 个左右 Opus 在跑，**完成一个补一个**；某组 Reviewer 一落地就派该组 Challenger

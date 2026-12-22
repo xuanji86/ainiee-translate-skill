@@ -20,6 +20,7 @@ import argparse
 import json
 import math
 import os
+import re
 from collections import Counter
 
 from . import cache_io, audit, state
@@ -358,6 +359,23 @@ def glossary_tsv(locked: dict) -> str:
     return "\n".join(L)
 
 
+# user_prompt.md sections addressed to the main controller: looking names up online and deciding which files
+# are translated are both finished before a bundle exists.
+CONTROLLER_SECTIONS = re.compile(r"生词查证|翻译范围")
+
+
+def drop_controller_sections(md: str) -> str:
+    """Remove every heading matching CONTROLLER_SECTIONS with its body, up to the next heading of the same or a higher level."""
+    out, skip = [], 0
+    for line in md.splitlines():
+        m = re.match(r"(#+)\s+(.*)", line)
+        if m and (not skip or len(m[1]) <= skip):
+            skip = len(m[1]) if CONTROLLER_SECTIONS.search(m[2]) else 0
+        if not skip:
+            out.append(line)
+    return "\n".join(out)
+
+
 def make_bundle(cache_path: str, src_json: str, out_md: str, *, stage: str = "translate",
                 locked_path: str | None = None, includes=(), ctx_json: str | None = None,
                 out_file: str | None = None, newterms_file: str | None = None) -> dict:
@@ -379,7 +397,7 @@ def make_bundle(cache_path: str, src_json: str, out_md: str, *, stage: str = "tr
         key = "polished_text" if stage == "polish" else "translated_text"
         parts += ["## 交付（一次写完）",
                   f"- 用一次 Write 把全部结果写到 `{out_file}`：每行一个 JSON "
-                  f"`{{\"text_index\": N, \"{key}\": \"…\"}}`，段数、顺序与下面一致，<i>/<b> 成对保留，⟦n⟧ 链接占位符原样各留一次。",
+                  f"`{{\"text_index\": N, \"{key}\": \"…\"}}`，段数、顺序与下面一致，<i>/<b> 成对保留，⟦n⟧ 占位符（链接、脚注号、图片、诗行换行）原样各留一次。",
                   "- 写完不要再读回、不要跑校验——主控会校验。"]
         if newterms_file:
             parts.append(f"- 表外新词（词汇表里没有、你自定译法或保留原文的专名/术语/新物种）写到 `{newterms_file}`，"
@@ -394,7 +412,7 @@ def make_bundle(cache_path: str, src_json: str, out_md: str, *, stage: str = "tr
         includes = [*includes, auto]
     for p in includes:
         with open(p, encoding="utf-8") as f:
-            parts += [f"## {os.path.basename(p)}", f.read().strip(), ""]
+            parts += [f"## {os.path.basename(p)}", drop_controller_sections(f.read()).strip(), ""]
     if locked_path and os.path.exists(locked_path):
         with open(locked_path, encoding="utf-8") as f:
             sub = filter_locked(json.load(f), [r.get("source_text") or "" for r in rows])
