@@ -50,7 +50,7 @@ Claude Code 下翻译阶段**默认用 Workflow** 跑 `references/parallel_workf
 1. **开译前定新词**：`scan cache.json --locked glossary.locked.json --mode pending` 列出未译部分里反复出现、已译部分没有、
    表里也没有的词（按「集中出现」排序，新物种/装置/头衔排前，包括小写的新物种名）。先定名进表，否则每组各起一个译名。
    默认只列专名和生造词，普通英文词按系统词表滤掉（归乡 1686 → 155 条），stderr 报滤掉几个；由普通词构成的新物种/装置名（如 skimmer）会一起滤掉，拿不准时加 `--all-words` 看全表。
-2. **bundle 派发**：`batch bundle cache.json par/grp_*_src.json --include work/user_prompt.md` 给每组写一个 `bundle_N.md`
+2. **bundle 派发**：`batch bundle cache.json par/grp_*_src.json --include work/user_prompt.md` 给每组写一个 `bundle_N.md`（`--include` 可跟多个文件，也可重复写）
    （交付约定 + `state card` 规则卡 + 本组词汇表 TSV + 前文 + 原文 JSON lines）。`--include` 的文件里标题含「生词查证」「翻译范围」的小节自动略去：那是主控的活，原文件不动。agent 的 prompt 只需一句「读 bundle_N.md 并照做」：
    **读一次、Write 一次、不回读不自校**——每多一次工具调用就把整段上下文再发一遍，这是 agent token 的大头。
 3. **新词带译法**：`newterms_N.txt` 每行 `原文<TAB>译法`（保留原文写 `原文<TAB>原文`；`原文 => 译法` / `原文 -> 译法` 也认）。`glossary merge-newterms`（不带 --apply）

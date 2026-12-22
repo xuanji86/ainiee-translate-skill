@@ -121,7 +121,8 @@ class WriteResult:
     applied: int = 0
     rejected: list = field(default_factory=list)   # [{"text_index", "reason"}]
     warnings: dict = field(default_factory=dict)   # soft-lint category -> count (applied items)
-    changes: list = field(default_factory=list)    # [{"text_index", "before", "after"}] text actually changed
+    changes: list = field(default_factory=list)    # [{"text_index", "before", "after", "reason"}] text actually changed
+    already: list = field(default_factory=list)    # [{"text_index", "reason"}] patches whose new text was there already
 
     def summary(self, verb: str = "applied") -> str:
         s = f"{verb} {self.applied} of {self.total}"
@@ -130,14 +131,25 @@ class WriteResult:
         return s
 
 
-def patched_text(current: str, patches) -> str | None:
-    """Apply [[old, new], …] in order; each `old` must occur exactly once. None = a patch missed."""
-    text = current or ""
-    for old, new in patches:
-        if not old or text.count(old) != 1:
-            return None
-        text = text.replace(old, new, 1)
-    return text
+def replace_once(text: str, old: str, new: str) -> tuple[str, str]:
+    """The one way a fix lands on a segment that earlier fixes may have changed. -> (text, why); why:
+      ""                    replaced
+      already_there         every `old` left is inside a `new` (王室规程 in 《王室规程》): nothing to do
+      patch_not_found       `old` is gone
+      patch_ambiguous(n)    `old` occurs n times
+      nested_title          it would put 《》 directly inside 《》
+    Whenever `why` is set the text comes back unchanged."""
+    n = text.count(old) if old else 0
+    if not n:
+        return text, "patch_not_found"
+    if old != new and old in new and old not in text.replace(new, "\0"):
+        return text, "already_there"
+    if n > 1:
+        return text, f"patch_ambiguous({n})"
+    out = text.replace(old, new, 1)
+    if any(out.count(x) > text.count(x) for x in ("《《", "》》")):
+        return text, "nested_title"
+    return out, ""
 
 
 def apply_writeback(cache_path: str, items: list[dict], status, get_text,
@@ -149,7 +161,8 @@ def apply_writeback(cache_path: str, items: list[dict], status, get_text,
     `status` None keeps each segment's status (TRANSLATED stays, POLISHED stays; an
     untranslated/excluded one becomes TRANSLATED) — so one write path serves both.
     A row may carry `patches: [[old, new], …]` instead of full text: they are applied to the
-    segment's current text (each `old` exactly once, else rejected `patch_not_found`).
+    segment's current text in order (see `replace_once`; one that does not fit rejects the row).
+    Several rows may patch the same segment: each lands on what the rows before it left.
     `check(cache_item, text) -> (hard: list[str], soft: list[str])` is the write
     gate: any hard reason rejects the item (unless force=True); soft reasons are
     tallied into WriteResult.warnings. Unknown text_index is always rejected.
@@ -167,9 +180,18 @@ def apply_writeback(cache_path: str, items: list[dict], status, get_text,
                 res.rejected.append({"text_index": ti, "reason": "unknown_index"})
                 continue
             if "patches" in it:
-                text = patched_text(item.translated_text, it["patches"])
-                if text is None:
-                    res.rejected.append({"text_index": ti, "reason": "patch_not_found"})
+                text, bad = item.translated_text or "", ""
+                for old, new in it["patches"]:
+                    text, why = replace_once(text, old, new)
+                    if why:
+                        why = f"{why} {str(it['id']) + ' ' if it.get('id') else ''}{old!r} -> {new!r}"
+                        if why.startswith("already_there"):
+                            res.already.append({"text_index": ti, "reason": why})
+                        else:
+                            bad = why
+                            break
+                if bad:
+                    res.rejected.append({"text_index": ti, "reason": bad})
                     continue
             else:
                 text = get_text(it)
@@ -185,7 +207,8 @@ def apply_writeback(cache_path: str, items: list[dict], status, get_text,
                 for c in soft:
                     res.warnings[c] = res.warnings.get(c, 0) + 1
             if text != (item.translated_text or ""):
-                res.changes.append({"text_index": ti, "before": item.translated_text or "", "after": text})
+                res.changes.append({"text_index": ti, "before": item.translated_text or "", "after": text,
+                                    "reason": it.get("reason")})
             was = (item.translated_text, item.translation_status)
             item.translated_text = text
             if status is None:

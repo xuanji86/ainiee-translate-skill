@@ -695,3 +695,75 @@ def test_segs_and_pre_accept_group_name(tmp_path, make_project, capsys):
     assert [f["id"] for f in review.read_jsonl(paths.f("findings_cx-b1.pre.jsonl"))] == ["cx-b1-001"]
     assert review.main(["segs", cache, "cx-b1"]) == 0
     assert [f["id"] for f in review.read_jsonl(paths.f("challenge_cx-b1.jsonl"))] == ["cx-b1-001"]
+
+
+def _two_groups(tmp_path, make_project, zh, g1, d):
+    """One segment `zh`; groups g1 and D each gated, accepted and turned into an apply file. -> cache, apply files."""
+    proj = make_project(sources=["src"], project_id="t")
+    cache_io.set_translation(proj, 1, zh)
+    cache = str(tmp_path / "cache.json")
+    cache_io.save_cache(proj, cache)
+    paths = review.Paths(cache)
+    os.makedirs(paths.groups)
+    rules = review.load_rules(paths)
+    for g, pairs in (("g1", g1), ("D", d)):
+        review.write_jsonl(paths.f(f"findings_{g}.jsonl"), [
+            {"id": f"{g}-{k}", "text_index": 1, "category": "B", "severity": 2, "offending": o, "proposed": p}
+            for k, (o, p) in enumerate(pairs, 1)])
+        review.pre(paths, rules, [paths.f(f"findings_{g}.jsonl")])
+        review.write_jsonl(paths.f(f"verdicts_{g}.jsonl"), [
+            {"id": f"{g}-{k}", "verdict": "accept", "reason": ""} for k in range(1, len(pairs) + 1)])
+    review.final(paths, rules, ["g1", "D"])
+    return cache, [paths.f("apply_g1.json"), paths.f("apply_D.json")]
+
+
+def _text(cache):
+    return cache_io.index_items(cache_io.load_cache(cache))[1].translated_text
+
+
+def test_apply_stacks_findings_of_two_groups_on_one_segment(tmp_path, make_project):
+    cache, files = _two_groups(tmp_path, make_project, "她翻到王室规程，长出植入物。",
+                               [("翻到", "翻开"), ("王室规程", "《王室规程》")],
+                               [("植入物", "植入体"), ("王室规程", "《王室规程》")])
+    metas = [f.replace(".json", ".meta.json") for f in files]             # what `apply_g*.json` also matches
+    assert batch.main(["apply", cache, *files, *metas, "--source", "dual"]) == 0
+    assert _text(cache) == "她翻开《王室规程》，长出植入体。"
+
+
+def test_apply_in_two_runs_does_not_overwrite_the_first(tmp_path, make_project):
+    cache, files = _two_groups(tmp_path, make_project, "甲乙丙丁", [("甲", "子")], [("丁", "丑")])
+    assert [batch.main(["apply", cache, f, "--source", "dual"]) for f in files] == [0, 0]
+    assert _text(cache) == "子乙丙丑"
+    assert batch.main(["apply", cache, files[1], "--source", "dual"]) == 1      # stale rerun: said, not silent
+    assert _text(cache) == "子乙丙丑"
+
+
+def test_apply_reports_a_fragment_another_group_changed_or_doubled(tmp_path, make_project, capsys):
+    cache, files = _two_groups(tmp_path, make_project, "甲乙丙丁戊", [("甲", "子"), ("戊", "丁")],
+                               [("甲乙", "丑乙"), ("丁", "寅"), ("丙", "卯")])
+    capsys.readouterr()
+    assert batch.main(["apply", cache, *files, "--source", "dual"]) == 1
+    out = capsys.readouterr().out
+    assert "patch_not_found" in out and "甲乙" in out and "D-1" in out
+    assert "patch_ambiguous(2)" in out and "D-2" in out
+    assert _text(cache) == "子乙卯丁丁"                                      # the finding that still fits is written
+
+
+def test_a_title_never_gets_a_second_pair_of_marks(tmp_path, make_project, capsys):
+    cache, files = _two_groups(tmp_path, make_project, "她翻到王室规程。", [("王室规程", "《王室规程》")],
+                               [("王室规程", "《王室规程》全本")])
+    assert batch.main(["apply", cache, *files, "--source", "dual"]) == 1
+    assert "nested_title" in capsys.readouterr().out and _text(cache) == "她翻到《王室规程》。"
+    seg = {"text_index": 1, "source_text": "src", "translated_text": "她翻到《王室规程》。"}
+    assert not review.check(_f("王室规程", "《王室规程》"), seg, _rules())[0]
+
+
+def test_apply_still_refuses_whole_text_duplicates(tmp_path, make_project):
+    import pytest
+    cache, files = _two_groups(tmp_path, make_project, "甲乙", [("甲", "子")], [("乙", "丑")])
+    rows = json.load(open(files[1], encoding="utf-8"))
+    rows[0]["polished_text"] = "手改的整段"                                  # no longer what its findings produce
+    review.write_json(files[1], rows)
+    with pytest.raises(SystemExit):
+        batch.main(["apply", cache, *files])
+    assert _text(cache) == "甲乙"

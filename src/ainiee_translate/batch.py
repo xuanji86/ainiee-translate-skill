@@ -12,7 +12,9 @@
                            (--overwrite to re-translate finished ones)
   apply                    the one write path for fixes: rows with translated_text / polished_text
                            / patches [[old, new]…]; keeps each segment's status (no downgrade);
-                           --source records provenance (and protects meaning fixes from later passes)
+                           --source records provenance (and protects meaning fixes from later passes);
+                           review's apply_X.json is replayed finding by finding (from its .meta.json), so
+                           several groups' fixes stack on one segment and one that no longer fits is reported
   bundle                   one compact file per group (rule card + glossary TSV + context + source),
                            so a subagent reads once and writes once
 """
@@ -79,6 +81,28 @@ def load_many(paths: list[str]) -> list[dict]:
     return rows
 
 
+def load_fixes(paths: list[str]) -> list[dict]:
+    """Fix files for `apply`. A whole-text row that `review final` / `pick` built from findings is replayed as
+    one patch row per finding (X.meta.json next to X.json holds them), so it adds to what other groups did to
+    the segment instead of overwriting it. A row edited by hand since then stays whole text."""
+    given, rows = {os.path.abspath(p) for p in paths}, []
+    for p in paths:
+        stem = os.path.abspath(p).removesuffix(".json")
+        if stem.endswith(".meta") and stem.removesuffix(".meta") + ".json" in given:
+            continue                                     # `apply_g*.json` also matches the .meta.json files
+        meta = {}
+        if os.path.exists(stem + ".meta.json"):
+            meta = {int(m["text_index"]): m for m in load_translations(stem + ".meta.json")}
+        for r in load_translations(p):
+            m = meta.get(int(r["text_index"]), {})
+            if "patches" in r or not m.get("_patches") or row_text(m) != row_text(r):
+                rows.append(r)
+                continue
+            rows += [{**{k: v for k, v in r.items() if k not in ("polished_text", "translated_text")},
+                      "id": str(fid), "patches": [pt]} for fid, pt in zip(m["_findings"], m["_patches"])]
+    return rows
+
+
 def row_text(r: dict) -> str:
     """The agent's output text: `polished_text` for polish rows, else `translated_text`."""
     return r["polished_text"] if "polished_text" in r else r.get("translated_text", "")
@@ -138,8 +162,7 @@ def apply_rows(cache_path: str, rows: list[dict], *, source: str | None = None, 
                                    check=make_check(allow_tag_mismatch, cache_path), force=force,
                                    guard=make_guard(cache_path, reverts=not state.is_protected(source)))
     if source:
-        why = {int(r["text_index"]): r.get("reason") or reason for r in rows}
-        state.record(cache_path, [{**c, "source": source, "reason": why.get(c["text_index"])} for c in res.changes])
+        state.record(cache_path, [{**c, "source": source, "reason": c["reason"] or reason} for c in res.changes])
     return res
 
 
@@ -149,6 +172,8 @@ def report_write(res: cache_io.WriteResult, verb: str = "applied") -> None:
         print(f"  rejected #{r['text_index']}: {r['reason']}")
     if len(res.rejected) > 50:
         print(f"  … {len(res.rejected) - 50} more")
+    for r in res.already:
+        print(f"  unchanged #{r['text_index']}: {r['reason']}")
     if res.warnings:
         print("  warnings: " + ", ".join(f"{k}={v}" for k, v in
                                        sorted(res.warnings.items(), key=lambda kv: -kv[1])))
@@ -494,22 +519,25 @@ def main(argv=None):
     bd.add_argument("src_json", nargs="+", help="grp_N_src.json files")
     bd.add_argument("--stage", choices=["translate", "polish", "review"], default="translate")
     bd.add_argument("--locked", help="glossary.locked.json (default <cache dir>/glossary.locked.json)")
-    bd.add_argument("--include", nargs="*", default=[], metavar="MD", help="rule files to inline (user_prompt, lessons…)")
+    bd.add_argument("--include", nargs="*", action="extend", default=[], metavar="MD",
+                    help="rule files to inline (user_prompt, lessons…); may be repeated")
     bd.add_argument("--out-dir", help="default: next to each src file")
 
     a = ap.parse_args(argv)
     if a.cmd == "apply":
         try:
-            rows = load_many(a.files)
+            rows = load_fixes(a.files)
         except (OSError, ValueError, json.JSONDecodeError) as e:
             ap.error(f"cannot read fix file: {e}")
-        dups = duplicates(rows)
+        whole = {int(r["text_index"]) for r in rows if "patches" not in r}
+        dups = [i for i in duplicates(rows) if i in whole]      # patches stack; whole texts would overwrite
         if dups and not a.force:
-            ap.error(f"duplicate text_index across inputs: {dups[:20]} (merge them, or --force: last wins)")
+            ap.error(f"duplicate text_index across inputs: {dups[:20]} (whole-text rows overwrite each other: "
+                     "give `patches`, or --force: last wins)")
         res = apply_rows(a.cache_path, rows, source=a.source, reason=a.reason, force=a.force,
                          allow_tag_mismatch=a.allow_tag_mismatch)
         report_write(res)
-        print(f"  changed {len(res.changes)} segment(s)" + (f"; provenance: {a.source}" if a.source else ""))
+        print(f"  changed {len({c['text_index'] for c in res.changes})} segment(s)" + (f"; provenance: {a.source}" if a.source else ""))
         return 1 if res.rejected else 0
     if a.cmd == "bundle":
         locked = a.locked or os.path.join(os.path.dirname(os.path.abspath(a.cache_path)), "glossary.locked.json")

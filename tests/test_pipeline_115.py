@@ -295,6 +295,18 @@ def test_review_gate_honors_tag_exceptions(tmp_path, make_project):
     assert review.check(f, seg, review.load_rules(paths))[0]
 
 
+def test_bundle_include_may_be_repeated(tmp_path, make_project):
+    p = _save(tmp_path, make_project(sources=["one"]))
+    src = tmp_path / "grp_h1_src.json"
+    src.write_text(json.dumps([{"text_index": 1, "source_text": "one"}]), encoding="utf-8")
+    for n in "abc":
+        (tmp_path / f"{n}.md").write_text(f"rule-{n}", encoding="utf-8")
+    batch.main(["bundle", p, str(src), "--include", str(tmp_path / "a.md"), str(tmp_path / "b.md"),
+                "--include", str(tmp_path / "c.md")])
+    txt = (tmp_path / "bundle_h1.md").read_text(encoding="utf-8")
+    assert all(f"rule-{n}" in txt for n in "abc")
+
+
 def test_bundle_leaves_out_the_controllers_sections(tmp_path, make_project):
     p = _save(tmp_path, make_project(sources=["one"]))
     up = tmp_path / "user_prompt.md"
