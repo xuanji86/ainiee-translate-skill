@@ -293,3 +293,17 @@ def test_review_gate_honors_tag_exceptions(tmp_path, make_project):
     assert review.check(f, seg, review.load_rules(paths))[1] == "tag:tag_mismatch"
     state.main(["tag-exception", p, "1", "--reason", "舰名出现两次"])
     assert review.check(f, seg, review.load_rules(paths))[0]
+
+
+def test_bundle_leaves_out_the_controllers_sections(tmp_path, make_project):
+    p = _save(tmp_path, make_project(sources=["one"]))
+    up = tmp_path / "user_prompt.md"
+    up.write_text("# 规则\n## 七、文风\n忠实。\n## 八、生词查证（Memory Alpha）\n用 WebSearch。\n### 查法\ncurl\n"
+                  "## 九、行内标记\n成对。\n## 十一、翻译范围（只译正文）\n跑 scope。\n", encoding="utf-8")
+    src = tmp_path / "grp_1_src.json"
+    src.write_text(json.dumps([{"text_index": 1, "source_text": "one"}]), encoding="utf-8")
+    batch.make_bundle(p, str(src), str(tmp_path / "b.md"), includes=[str(up)], out_file="t.jsonl")
+    txt = (tmp_path / "b.md").read_text(encoding="utf-8")
+    assert "忠实。" in txt and "成对。" in txt
+    assert not any(x in txt for x in ("生词查证", "WebSearch", "curl", "翻译范围", "scope"))
+    assert up.read_text(encoding="utf-8").count("生词查证") == 1                      # the file itself is untouched

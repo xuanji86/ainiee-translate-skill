@@ -16,7 +16,7 @@ disable-model-invocation: true
 - `/ainiee-translate:scan [模式]` —— 发现词汇表缺口与幻觉错名
 - `/ainiee-translate:status` —— 已绑模块、各状态段数、下一步
 - `/ainiee-translate:progress` —— 进度面板（全书 + 每个并行组 running/stalled/ready/written）
-- `/ainiee-translate:review <起-止段号>` —— 对抗性审核（盲读 + 逐段对读台账 → Reviewer → 闸门 → Challenger；A/B 自动写回、C/D 过目）
+- `/ainiee-translate:review <起-止段号>` —— 对抗性审核（盲读 + 对读 → Reviewer → 闸门 → Challenger；A/B 自动写回、C/D 过目）
 - `/ainiee-translate:repair` —— 修复旧解析器遗留的行内标记与粘连词
 
 **模块（不同任务的设置包）**

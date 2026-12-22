@@ -1,5 +1,6 @@
 """Workflow templates build shell commands from project paths; those paths often contain spaces
 (~/Desktop/Star Trek/...). Every path spliced into a command must go through q() (single-quote escaping)."""
+import json
 import re
 import shutil
 import subprocess
@@ -67,3 +68,51 @@ def test_adversarial_workflow_has_no_haiku_command_agents():
     src = (REF / "adversarial_workflow.js").read_text(encoding="utf-8")
     assert "haiku" not in src and "const sh =" not in src
     assert "review bundle" in src and "--role ${r}" in src
+
+
+# runs the real adversarial_workflow.js body against stub agents; `broken` = pair readers that report but write nothing
+_RUN = """
+const files = new Set(), calls = []
+let brokenRuns = BROKEN
+const phase = () => {}, log = () => {}
+const parallel = fs => Promise.all(fs.map(f => f()))
+const pipeline = async (xs, ...st) => Promise.all(xs.map(async x => { let r = x; for (const s of st) r = await s(r, x); return r }))
+const agent = async (prompt, o) => {
+  calls.push(o.label)
+  const [r, g] = o.label.split(':')
+  const has = k => files.has(k + ':' + g)
+  if (r === 'pair' && g === 'g2' && brokenRuns-- > 0) return 'done'
+  if (r === 'reviewer') { const missing = ['blind', 'pair'].filter(k => !has(k)); if (missing.length) return { status: 'missing', missing } }
+  if (r === 'challenger' && !has('reviewer')) return { status: 'missing', missing: ['reviewer'] }
+  if (r === 'artifacts') return CHECKED ? { groups: ['g1', 'g2', 'D'].map(g => ({ group: g,
+    missing: (g === 'D' ? ['consistency'] : ['blind', 'pair', 'reviewer', 'challenger']).filter(k => !files.has(k + ':' + g)) })) } : null
+  files.add(o.label)
+  return o.schema ? { status: 'done' } : 'ok'
+}
+const out = await __workflow({ proj: '/p', pfx: 'py', rev: '/r', groups: ['g1', 'g2'], range: '1-9' })
+process.stdout.write(JSON.stringify({ out, calls }))
+"""
+
+
+def _simulate(tmp_path, broken, checked="true"):
+    body = (REF / "adversarial_workflow.js").read_text(encoding="utf-8").replace("export const meta", "const meta", 1)
+    pre, run = _RUN.split("const out =")
+    mod = tmp_path / "sim.mjs"
+    mod.write_text(pre.replace("BROKEN", str(broken)).replace("CHECKED", checked)
+                   + f"async function __workflow(args) {{\n{body}\n}}\nconst out =" + run, encoding="utf-8")
+    r = subprocess.run(["node", str(mod)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
+def test_adversarial_workflow_reports_done_only_for_groups_with_files(tmp_path):
+    ok = _simulate(tmp_path, 0)
+    assert ok["out"] == {"done": ["g1", "g2"], "failed": {}, "consistency": True}
+    assert ok["calls"].count("reviewer:g2") == 1 and ok["calls"].count("artifacts") == 1   # no extra agent per group
+    once = _simulate(tmp_path, 1)                         # the pair reader wrote nothing the first time: sent again
+    assert once["out"]["done"] == ["g1", "g2"] and once["calls"].count("pair:g2") == 2
+    never = _simulate(tmp_path, 9)
+    assert never["out"]["done"] == ["g1"] and "pair" in never["out"]["failed"]["g2"]
+    unchecked = _simulate(tmp_path, 0, checked="false")   # the check itself did not run: nothing counts as done
+    assert unchecked["out"]["done"] == [] and set(unchecked["out"]["failed"]) == {"g1", "g2", "D"}

@@ -9,7 +9,8 @@ ch2–5 仍抓出 ~80 段问题——几乎全是词法/搭配层（非词、固
 | 角色 | 模型 | 读 | 写 | 激励 |
 |---|---|---|---|---|
 | **Blind Reader** | Opus | **只读中文**（`groups/blind_X.json`）+ 分类清单 + `EXAMPLES.md` + 红线 | `flags_X.jsonl` | **奖励召回**：读者读着绊一下就标；不看原文，不必给改法 |
-| **Pair Reader** | Opus | 本组源文+现译、`rules_X.json`、前几段语境 | `read_X.jsonl`（**每段一行**结论，`review coverage` 自检） | 只管漏译／增译／误译，不碰文风；每段都得交 ok 或 issue，引文必须原样——「漏译 0」由台账证明 |
+| **Pair Reader** | Opus | 本组源文+现译、`rules_X.json`、前几段语境 | `read_X.jsonl`（**只写问题** + 一行结束行，`review coverage` 自检） | 只管漏译／增译／误译，不碰文风；引文必须原样。没有逐段 ok：那种台账会被脚本批量盖章，证明不了读过 |
+| **Final Reader** | Codex | 写回后的定稿（`dual read-pack`） | `dual/read_cx-K.jsonl` → `findings_cx.jsonl` | 在定稿上独立对读找 A/B 类问题，再走 Challenger + 双判协商 |
 | **Reviewer** | Opus | `review bundle --role reviewer` 拼的 1–3 个文件：本组源文+现译（段下挂盲读 flag 与对读问题）、分类清单、`rules_X.json`、红线/作者文风、前几段语境 | `findings_X.jsonl`（一次 Write，`review check` 自检） | **奖励召回**：每条 flag 对照源文判断；A/B 都写、C 只写 sev≥2、不写 D；用词病改词，句式病**整句重写**；每条引用源文证据 |
 | **Challenger** | Opus（另一实例） | `challenge_X.jsonl` + 涉及段 + 红线 + `rules_X.json`/`EXAMPLES.md` + 盲读标记 | `verdicts_X.jsonl` | **奖励否决**：违反红线 / 引入新错 → reject；「原译没错」对 A 类总能用，对有 flag 的 B/C 不能用；可 amend |
 | **Consistency auditor** | Opus ×1 | `review inventory` 生成的术语清单 | `findings_D.jsonl` | 只判「同一英文词该不该一个译法」 |
@@ -47,7 +48,7 @@ Blind flag 93% 被 Reviewer 落成 finding，69% 的 finding 来自 flag——**
   整份裁定文件。裁定文件越长越值：纯口味病例（无英文专名）总是保留，专名裁定只给出现它的组。
 - 模型：Reviewer 用 Opus（Sonnet 召回明显低）；Challenger 只审无 flag 的少数条目后，每组负载约为原来的 1/3，可以并两组给一个实例。
   Blind Reader / Challenger 换小模型**未做基准**，要换先在人工校过的章节上 `benchmark/score`。
-- 组大小：`--target 200`（v1.23，原 140）。小林丸号实测：每个角色开工先读的规则/词表/作者档案约 2 万 token，占审校总开销约四分之一；140→280 约省 12%，但 Reviewer 一次要写的整句重写翻倍、后半段易漏，所以折中取 200（组数少约三成）。别再往上加，除非对读台账漏条率没升。
+- 组大小：`--target 200`（v1.23，原 140）。小林丸号实测：每个角色开工先读的规则/词表/作者档案约 2 万 token，占审校总开销约四分之一；140→280 约省 12%，但 Reviewer 一次要写的整句重写翻倍、后半段易漏，所以折中取 200（组数少约三成）。别再往上加。
 
 ## 精简协议（v1.16，一本试点书 1960 段 / 16 组实测）
 
@@ -56,7 +57,7 @@ Blind flag 93% 被 Reviewer 落成 finding，69% 的 finding 来自 flag——**
 | 观察 | 数据 | 改动 |
 |---|---|---|
 | C/D 类 severity 1 默认不采用，却占 Reviewer 产出近三成 | g1–g4 共 472 条 finding，C/D sev1 **137 条（29%）** | Reviewer 只写 C sev≥2，不写 D（全书一致性审负责），`review check` 拦 C sev1 |
-| sev1 的盲读 flag 不能砍 | 对照源文后，sev1 flag 引出 **19 条 A 类 sev2 误译** | Reviewer 仍要逐条看 sev1 flag，只是不够门槛的不必写 |
+| 盲读 sev1 取消（v1.25） | 归乡 618 条 sev1 只有 20 条落成修改（sev2 756→663、sev3 70→64） | 盲读只标 sev2/3；`review hints` 把 sev1 拒进 `rejected_flags_X.jsonl` |
 | 有 flag 的 A/B 免审会把错的改法写进书里 | g1–g2 有 flag 的 A/B 送审 **42 条，12 条被 amend**（问题是真的，改法本身有错）；按 `--tier` 它们会原样自动写回 | `--mode slim`：A/B 全部送审 |
 | 有 flag 的 C 送审意义不大（v1.16 判断，v1.23 撤回） | 全自动流程里没人看过目表：小林丸号 703 条有 flag 的 C 未经复核进书，Codex 独立复核后有 318 条不同意原样保留 | v1.23：C 一律送审 |
 | 全书否决率 | 有 flag **0.9%**（661 条中 6），无 flag **46.1%**（152 条中 70）；无 flag 的 A sev1 82%、B sev1 83% | 无 flag 条目照旧必审 |
@@ -164,11 +165,11 @@ review/
 <PFX> -m ainiee_translate.review rules <PROJ>/work/cache.json g1 g2
 # 0.5 盲读：去掉源文，每组一个 Blind Reader（Opus 并发）→ flags_gN.jsonl；校验并挂回源文 → hints_gN.json
 <PFX> -m ainiee_translate.review blind <PROJ>/work/cache.json g1 g2
-# 0.6 对读台账：先出待读清单 groups/read_gN.json（首轮全组；之后只含没按现文判过 ok 的段，记在 <review 根>/read_ok.json）
+# 0.6 对读：先出待读清单 groups/read_gN.json（首轮全组；之后只含现文还没读过、或报过问题的段，记在 <review 根>/read_ok.json）
 <PFX> -m ainiee_translate.review coverage <PROJ>/work/cache.json g1 g2 --todo
-#     每组一个 Pair Reader（Opus，可与盲读并行；清单为空的组不派）→ read_gN.jsonl；核对每段都有结论、引文原样 → pairs_gN.json + coverage.json
+#     每组一个 Pair Reader（Opus，可与盲读并行；清单为空的组不派）→ read_gN.jsonl；只写问题 + 结束行；核对有结束行、引文原样 → pairs_gN.json + coverage.json
 # 1. 每组一个 Reviewer（Opus，滚动派发；prompt 见 review_prompts.md）。第 0 步自己跑 bundle：内部先 hints（flags_gN → hints_gN.json）
-#    + coverage gN（read_gN → pairs_gN.json，有缺口打 WARN），再拼成 1–3 个 bundle_reviewer_gN*.md；一轮读完、一次写完、check 到 OK：
+#    + coverage gN（read_gN → pairs_gN.json，没写完或引文不对打 WARN；加 --strict 则缺产物时打印 MISSING 并拒绝），再拼成 1–3 个 bundle_reviewer_gN*.md；一轮读完、一次写完、check 到 OK：
 <PFX> -m ainiee_translate.review bundle <PROJ>/work/cache.json g1 --role reviewer
 <PFX> -m ainiee_translate.review check <PROJ>/work/cache.json g1          # exit 1 = 有错，逐行列出
 <PFX> -m ainiee_translate.review log <PROJ>/work/cache.json --stage reviewer --group g1 --model claude-opus-5 --agent rev-g1 --file $REV/findings_g1.jsonl
@@ -176,6 +177,8 @@ review/
 #    （→ findings_gN.pre.jsonl / challenge_gN.jsonl / segs_gN.json；没有要审的打印 NOTHING_TO_CHALLENGE），产出后 check --verdicts 到 OK：
 <PFX> -m ainiee_translate.review bundle <PROJ>/work/cache.json g1 --role challenger
 <PFX> -m ainiee_translate.review check <PROJ>/work/cache.json g1 --verdicts
+# 2.9 各组产物是否真的齐（盲读/对读/findings/verdicts，D = Consistency）；退出码 1 就按列出的角色补派，不进 final：
+<PFX> -m ainiee_translate.review artifacts <PROJ>/work/cache.json g1 g2 D
 # 3. 全部 Reviewer 落地后一个 Consistency auditor，第 0 步：
 <PFX> -m ainiee_translate.review inventory <PROJ>/work/cache.json --range 438-719      # → inventory.json
 #    前几组落地后：<PFX> -m ainiee_translate.review stats <PROJ>/work/cache.json g1 g2 …   # → stats.md，看分级是否安全
@@ -187,6 +190,7 @@ review/
 <PFX> -m ainiee_translate.review log <PROJ>/work/cache.json --stage apply --group g1 --file $REV/apply_g1.meta.json
 <PFX> -m ainiee_translate.verify <PROJ>/work/cache.json <PROJ>/work/glossary.locked.json
 <PFX> -m ainiee_translate.audit  <PROJ>/work/cache.json      # 含 same_source_diff：原文相同（≥40 字）的段译文不一致，各组各改各的会造成
+# 5.5 有 Codex 时：定稿独立对读（命令见 dual_review.md「定稿对读」）→ findings_cx → Challenger → 双判协商 → 写回
 # 6. C/D 合并成一张表给用户；用户点名的 id（或 --min-sev N --exclude …）用 pick 生成 apply 文件再 batch apply
 <PFX> -m ainiee_translate.review merge <PROJ>/work/cache.json g1 g2 D            # → review_ALL.md
 <PFX> -m ainiee_translate.review pick  <PROJ>/work/cache.json g1 g2 D --ids g1-012 g1-043 D-001   # → apply_pick.json

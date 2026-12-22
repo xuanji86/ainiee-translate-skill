@@ -17,6 +17,9 @@ from lxml import etree as E
 from ._vendor.ModuleFolders.Domain.FileReader.EpubReader import INLINE_MARKS, class_mark
 
 _BLOCK = {"p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "hr", "pre", "figcaption", "dt", "dd"}
+# an empty paragraph that only spaces two scenes apart (<p class="spaceBreak"> </p>)
+# lazy: by class name only; a book that marks scenes with an anonymous empty <p> (calibre35) needs its class added here
+_SCENE = re.compile(r"(?:space|scene|section)[-_ ]?break", re.I)
 _SKIP = {"script", "style", "head", "nav", "img", "svg", "table", "figure"}
 
 
@@ -79,6 +82,8 @@ def _blocks(el, md: bool, out: list, quote: int = 0):
         text = re.sub(r"[ \t\r\f\v]*\n[ \t\r\f\v]*", "\n", re.sub(r"[ \t\r\f\v]+", " ", _inline(el, md))).strip()
         if text:
             out.append((tag, ("> " * quote) + text if md and quote else text))
+        elif _SCENE.search(el.get("class") or ""):
+            out.append(("hr", ""))
     else:
         if el.text and el.text.strip() and tag not in ("html", "body"):
             out.append(("p", el.text.strip()))

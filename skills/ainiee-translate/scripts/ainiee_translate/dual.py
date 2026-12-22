@@ -23,6 +23,14 @@ Flow per review run (files under <review root>[/<run>]/, groups as in `review`):
                                    prefers; an agreed C/D is applied like an A/B
   batch apply ... --source dual
 
+After the write-back, Codex reads the finished text against the source on its own (it does not just judge
+other people's findings; Homecoming: 44 raised on the final text, 43 held up):
+
+  dual read-pack   CACHE [--group cx]   -> dual/read_cx-<k>.{txt,md}: the current translation, 200 segments each
+  dual run-codex   dual/read_cx-*.md    -> dual/read_cx-<k>.jsonl, problems only + an end row
+  dual read-collect CACHE [--group cx]  -> findings_cx.jsonl; refuses while any part is unfinished
+  then group cx: Opus Challenger, `dual merge --proposer codex`, negotiation, finish, final, apply
+
 Findings Codex proposed (`review import --source codex`): `merge --proposer codex` counts the
 finding itself as Codex's accept, so only the Opus Challenger judges it and the disagreements
 go into the same negotiation.
@@ -37,7 +45,9 @@ import json
 import os
 import subprocess
 
-from .review import Paths, read_jsonl, write_jsonl, write_json, _reference
+from . import cache_io
+from .batch import parse_range
+from .review import Paths, import_findings, read_jsonl, read_ledger, write_jsonl, write_json, _reference
 
 SIDES = ("opus", "codex")
 VERDICTS = ("accept", "reject", "amend")
@@ -94,7 +104,7 @@ def _fill(tpl: str, **kw) -> str:
 
 def _book_files(paths: Paths, g: str) -> str:
     work = os.path.dirname(os.path.abspath(paths.cache))
-    files = [os.path.join(work, "user_prompt.md"), os.path.join(work, "AUTHOR_STYLE.md"),
+    files = [os.path.join(work, "user_prompt.md"), os.path.join(work, "BOOK_BIBLE.md"), os.path.join(work, "AUTHOR_STYLE.md"),
              paths.shared(f"rules_{g}.json"), os.path.join(work, "decisions.json")]
     return "\n".join(f"- {p}" for p in files if os.path.exists(p))
 
@@ -302,16 +312,70 @@ def finish(paths: Paths, groups: list[str], max_rounds: int = MAX_ROUNDS, force:
     return total
 
 
+# --------------------------------------------- Codex reads the final text ----
+def read_pack(paths: Paths, group: str = "cx", size: int = 200, rng: tuple[int, int] | None = None) -> list[str]:
+    """The translated text as it stands in the cache -> dual/read_<group>-<k>.txt (EN/ZH) + .md (prompt), and
+    dual/read_<group>.json listing the parts for `read_collect`."""
+    if os.path.exists(paths.f(f"findings_{group}.jsonl")) or os.path.exists(paths.f(f"dual/read_{group}.json")):
+        raise SystemExit(f"group {group} already has a read in {paths.dir}: pass another --group (cx2, …)")
+    items = [it for it in cache_io.iter_items(cache_io.load_cache(paths.cache))
+             if int(it.translation_status) in (1, 2) and (it.source_text or "").strip()
+             and (not rng or rng[0] <= it.text_index <= rng[1])]
+    if not items:
+        raise SystemExit("nothing translated in that range")
+    os.makedirs(paths.f("dual"), exist_ok=True)
+    tpl, parts = _template("READ"), []
+    for k, a in enumerate(range(0, len(items), size), 1):
+        chunk = items[a:a + size]
+        base = paths.f(f"dual/read_{group}-{k}")
+        with open(base + ".txt", "w", encoding="utf-8") as fh:
+            fh.write("\n".join(f"# {it.text_index}\nEN {it.source_text}\nZH {it.translated_text}\n" for it in chunk))
+        with open(base + ".md", "w", encoding="utf-8") as fh:
+            fh.write(_fill(tpl, FILES=_book_files(paths, group), INPUT=base + ".txt", OUTPUT=base + ".jsonl",
+                           N=str(len(chunk)), LAST=str(chunk[-1].text_index)))
+        parts.append({"out": base + ".jsonl", "last": chunk[-1].text_index})
+        print(f"[{group}-{k}] {len(chunk)} segments ({chunk[0].text_index}-{chunk[-1].text_index}) -> {base}.md")
+    write_json(paths.f(f"dual/read_{group}.json"), parts)
+    return [p["out"][:-6] + ".md" for p in parts]
+
+
+def read_collect(paths: Paths, group: str = "cx") -> int:
+    """Every part's problems -> findings_<group>.jsonl (source codex). Raises SystemExit naming the parts
+    that have no output or no matching end row: a missing file is not a clean read."""
+    with open(paths.f(f"dual/read_{group}.json"), encoding="utf-8") as fh:
+        parts = json.load(fh)
+    rows, errors = [], []
+    for p in parts:
+        got, why = read_ledger(p["out"], p["last"])
+        if why:
+            errors.append(f"{os.path.basename(p['out'])}: {why}")
+        rows += [r for _, r in got]
+    if errors:
+        raise SystemExit("read-collect: run codex again on these parts, nothing imported:\n  " + "\n  ".join(errors))
+    merged = paths.f(f"dual/read_{group}.jsonl")
+    write_jsonl(merged, rows)
+    return import_findings(paths, merged, group, "codex")
+
+
 # ------------------------------------------------------------- runner -----
-def run_codex(prompts: list[str], codex: str | None = None, workdir: str | None = None) -> int:
+def _workdir(prompt: str) -> str:
+    """The directory codex may write in (workspace-write = this directory and below). Prompts live in
+    <review dir>/dual/ but a judge's verdicts go to <review dir>/ itself, so a dual/ prompt runs one level up."""
+    d = os.path.dirname(os.path.abspath(prompt))
+    return os.path.dirname(d) if os.path.basename(d) == "dual" else d
+
+
+def run_codex(prompts: list[str], codex: str | None = None, workdir: str | None = None,
+              model: str | None = None, effort: str = "high") -> int:
     """Run `codex exec` on each prompt file in parallel (stdin = the file). Logs next to the prompt.
     Meant to be started in the background by the main agent, which is told when it exits."""
     codex = codex or os.environ.get("CODEX_BIN") or os.path.expanduser("~/.local/bin/codex")
     procs = []
     for p in prompts:
         base = p[:-3] if p.endswith(".md") else p
-        cwd = workdir or os.path.dirname(os.path.abspath(p))
-        cmd = [codex, "exec", "--skip-git-repo-check", "-C", cwd, "-s", "workspace-write", "-o", base + ".last.txt", "-"]
+        cmd = [codex, "exec", "--skip-git-repo-check", "-C", workdir or _workdir(p), "-s", "workspace-write",
+               *(["-m", model] if model else []), "-c", f"model_reasoning_effort={effort}",
+               "-o", os.path.abspath(base) + ".last.txt", "-"]
         log = open(base + ".log.txt", "w", encoding="utf-8")
         procs.append((p, subprocess.Popen(cmd, stdin=open(p, "rb"), stdout=log, stderr=subprocess.STDOUT), log))
     bad = 0
@@ -346,16 +410,36 @@ def main(argv=None):
     common(f)
     f.add_argument("--max-rounds", type=int, default=MAX_ROUNDS)
     f.add_argument("--force", action="store_true", help="tie-break what is still open before the round limit")
+    for name in ("read-pack", "read-collect"):
+        p = sub.add_parser(name, help="Codex reads the final text on its own: write its parts / import its findings")
+        p.add_argument("cache")
+        p.add_argument("--dir", help="review root (default <cache dir>/review)")
+        p.add_argument("--run", help="the review run's subdirectory")
+        p.add_argument("--group", default="cx", help="name of the resulting findings group (default cx)")
+        if name == "read-pack":
+            p.add_argument("--size", type=int, default=200, help="segments per part (default 200)")
+            p.add_argument("--range", metavar="A-B", help="only text_index A..B")
     rc = sub.add_parser("run-codex", help="run codex exec on prompt files in parallel")
     rc.add_argument("prompts", nargs="+")
     rc.add_argument("--codex", help="codex binary (default $CODEX_BIN or ~/.local/bin/codex)")
+    rc.add_argument("--model", help="model id (default: whatever codex itself is configured to use); "
+                                    "use the current flagship -- look it up, this tool does not know it")
+    rc.add_argument("--effort", default="high", help="model_reasoning_effort (default high)")
     a = ap.parse_args(argv)
     if a.cmd == "run-codex":
-        return run_codex(a.prompts, a.codex)
+        return run_codex(a.prompts, a.codex, model=a.model, effort=a.effort)
     if getattr(a, "dir", None) == "" or getattr(a, "run", None) == "":
         ap.error("--dir / --run is empty (an unset shell variable?)")
     paths = Paths(a.cache, a.dir, a.run)
-    if a.cmd == "judge-pack":
+    if a.cmd == "read-pack":
+        try:
+            rng = parse_range(a.range)
+        except ValueError as e:
+            ap.error(str(e))
+        read_pack(paths, a.group, a.size, rng)
+    elif a.cmd == "read-collect":
+        read_collect(paths, a.group)
+    elif a.cmd == "judge-pack":
         judge_pack(paths, a.groups)
     elif a.cmd == "merge":
         t = merge(paths, a.groups, a.proposer)

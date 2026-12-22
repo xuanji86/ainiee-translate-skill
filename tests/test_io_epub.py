@@ -255,3 +255,45 @@ def test_epub_link_tokens_roundtrip(tmp_path):
 def test_extract_text_with_marks_unchanged_for_repair():
     from ainiee_translate._vendor.ModuleFolders.Domain.FileReader.EpubReader import extract_text_with_marks
     assert extract_text_with_marks('<p>He swore<sup><a href="#n1">1</a></sup> it.</p>') == "He swore1 it."
+
+
+VERSE = ('<p class="para"><span class="italic1">“Standing like spears to the stars</span><br class="calibre1"/>'
+         '<span class="italic1">The Spires of Boreth</span></p>')
+
+
+def test_line_breaks_inside_a_paragraph_survive_parse_and_export(tmp_path):
+    from ainiee_translate import audit, plain_export
+    from ainiee_translate._vendor.ModuleFolders.Domain.FileReader.EpubReader import (
+        extract_text_and_tokens, extract_text_with_marks)
+    text, toks = extract_text_and_tokens(VERSE)
+    assert text == "<i>“Standing like spears to the stars</i>⟦1⟧<i>The Spires of Boreth</i>"
+    assert toks == {"1": '<br class="calibre1"/>'}
+    assert audit.hard_checks(text, "<i>“直指群星</i><i>Boreth 尖塔</i>") == ["token_mismatch"]     # a joined verse is refused
+    assert extract_text_with_marks("<text>Part One<br/>The Fall</text>") == "Part One The Fall"  # ncx / repair: no glue
+    src = tmp_path / "in.epub"
+    with zipfile.ZipFile(src, "w") as z:
+        z.writestr("mimetype", "application/epub+zip")
+        z.writestr("META-INF/container.xml", CONTAINER)
+        z.writestr("content.opf", OPF)
+        z.writestr("ch1.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head><body>'
+                   + VERSE + '<p class="spaceBreak"> </p><p>After.</p></body></html>')
+    proj = io_dispatch.parse_input(str(src))
+    items = list(cache_io.iter_items(proj))
+    assert [i.source_text for i in items] == [text, "After."]
+    cache_io.set_translation(proj, items[0].text_index, "<i>“直指群星</i>⟦1⟧<i>Boreth 尖塔</i>")
+    cache_io.set_translation(proj, items[1].text_index, "之后。")
+    io_dispatch.export_project(proj, str(tmp_path / "out"), str(src))
+    out = next((tmp_path / "out").rglob("*.epub"))
+    page = zipfile.ZipFile(out).read("ch1.xhtml").decode()
+    assert '直指群星</span><br class="calibre1"/><span class="italic1">Boreth' in page
+    assert plain_export.render(str(out), md=False) == "“直指群星\nBoreth 尖塔\n\n* * *\n\n之后。\n"
+    assert plain_export.render(str(out), md=True) == "*“直指群星*\n*Boreth 尖塔*\n\n* * *\n\n之后。\n"
+
+
+def test_plain_export_ignores_empty_paragraphs_that_are_not_scene_breaks(tmp_path):
+    from ainiee_translate import plain_export
+    out = []
+    from lxml import etree
+    for cls in ("calibre35", "spaceBreak", "scene-break"):
+        plain_export._blocks(etree.fromstring(f'<p class="{cls}"> </p>'), False, out)
+    assert out == [("hr", ""), ("hr", "")]

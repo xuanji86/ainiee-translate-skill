@@ -8,16 +8,20 @@ main agent runs between them so that no finding reaches cache.json un-gated:
              co-occurrence hints, verbatim repeated source sentences)
   blind      target-language-only copy of each group for the Blind Reader -> groups/blind_X.json
   hints      validate the Blind Reader's flags_X.jsonl -> hints_X.json (flagged segments + source)
-             for the Reviewer; bad quotes -> rejected_flags_X.jsonl
-  coverage   check the Pair Reader's read_X.jsonl: every segment of the group has a verdict, every
-             quote is verbatim -> pairs_X.json (issues + both texts, for the Reviewer) + coverage.json;
-             --todo: groups/read_X.json, the segments not yet judged ok in their current wording
+             for the Reviewer; bad quotes and severity 1 -> rejected_flags_X.jsonl
+  coverage   check the Pair Reader's read_X.jsonl: problems only, every quote verbatim, closed by an end
+             row (a file without it was never finished) -> pairs_X.json (issues + both texts, for the
+             Reviewer) + coverage.json; --todo: groups/read_X.json, the segments not yet read in their
+             current wording
+  artifacts  does every stage's output file of a group exist and is it complete? exit 1 names what is
+             missing (an agent that reports "done" is not evidence)
   pre        mechanical gate on Reviewer findings -> findings_X.pre.jsonl / rejected_X.jsonl
              (also: duplicate ids rejected; `flags` kept only when they are this group's Blind Reader
              flags on the finding's own segment)
   check      read-only lint of a Reviewer's findings_X.jsonl (brief rules + this gate); exit 1 on errors
              (--verdicts: a Challenger's verdicts_X.jsonl against challenge_X.jsonl)
-  bundle     one read-once md for a group's Reviewer (runs hints + coverage first) or Challenger
+  bundle     (--strict: refuse, printing MISSING <role>…, when the previous stage left no complete output)
+             one read-once md for a group's Reviewer (runs hints + coverage first) or Challenger
              (runs pre + segs --mode slim first): role prompt, taxonomy, rules, redlines, inputs
   segs       the findings a Challenger must judge -> challenge_X.jsonl + their segments -> segs_X.json;
              --mode slim: every A/B challenged, flagged C/D auto-accepted (verdicts_X.auto.jsonl);
@@ -535,7 +539,8 @@ def blind(paths: Paths, groups: list[str]) -> None:
 
 def hints(paths: Paths, files: list[str]) -> list[dict]:
     """flags_X.jsonl rows {id, text_index, quote, why[, severity]} -> hints_X.json grouped per segment,
-    with the source attached, for the Reviewer. A flag whose quote is not in the segment is rejected."""
+    with the source attached, for the Reviewer. A flag whose quote is not in the segment is rejected, and
+    so is severity 1 ("could go either way"): of 618 such flags in Homecoming, 20 led to a change."""
     out = []
     for p in files:
         g = group_of(p)
@@ -549,6 +554,8 @@ def hints(paths: Paths, files: list[str]) -> list[dict]:
                 fl["_reject"] = "unknown_index"
             elif not q or q not in seg["translated_text"]:
                 fl["_reject"] = "quote_not_found"
+            elif str(fl.get("severity")) == "1":
+                fl["_reject"] = "severity_1"
             else:
                 per[int(ti)].append({k: fl.get(k) for k in ("id", "quote", "why", "severity") if fl.get(k) is not None})
                 continue
@@ -568,8 +575,9 @@ def _fp(seg: dict) -> str:
 
 
 def _read_ok(paths: Paths) -> dict:
-    """<review root>/read_ok.json: {text_index: fingerprint of the source+translation a Pair Reader judged ok}.
-    Shared by every --run, so a later pass only re-reads segments whose text changed since."""
+    """<review root>/read_ok.json: {text_index: fingerprint of the source+translation a finished pair read
+    raised nothing on}. It saves re-reading, it does not certify the segment: one reader misses most
+    errors (known-error test: 7 of 46). Shared by every --run, so a later pass only re-reads segments whose text changed since."""
     p = os.path.join(paths.root, "read_ok.json")
     if not os.path.exists(p):
         return {}
@@ -579,7 +587,7 @@ def _read_ok(paths: Paths) -> dict:
 
 def read_todo(paths: Paths, groups: list[str]) -> None:
     """groups/read_X.json: the segments of group X the Pair Reader still has to read (all of them on a
-    first pass; afterwards only those not judged ok in their current wording)."""
+    first pass; afterwards only those not yet read, or with an issue, in their current wording)."""
     known = _read_ok(paths)
     for g in groups:
         segs = paths.group_src(g)
@@ -600,52 +608,72 @@ def coverage(paths: Paths, groups: list[str]) -> int:
         return _coverage(paths, groups)
 
 
-def _coverage(paths: Paths, groups: list[str]) -> int:
-    """The Pair Reader's ledger read_X.jsonl proves each segment was read against its source: one row
-    {"text_index", "verdict": "ok"} per clean segment, or one row per problem
-    {"text_index", "verdict": "issue", "kind": omission|addition|mistranslation, "note",
-     "source_quote" (verbatim in the source; omission, mistranslation),
-     "quote" (verbatim in the translation; addition, mistranslation)}.
-    A segment with no row, or with both "ok" and an issue, is an error -> exit 1; a segment already
-    judged ok in exactly its current wording (read_ok.json) needs no row and counts as carried. Valid issues go to
-    pairs_X.json for the Reviewer; coverage.json keeps the per-group tally, including issue segments
-    that findings_X.jsonl (once written) does not touch. -> number of errors."""
-    cp = paths.f("coverage.json")
-    report = {}
-    if os.path.exists(cp):
-        with open(cp, encoding="utf-8") as fh:
-            report = json.load(fh)
-    total, done = 0, False
-    known = _read_ok(paths)
-    for g in groups:
-        segs = paths.group_src(g)
-        carried = {i for i in segs if known.get(str(i)) == _fp(segs[i])}
-        rp = paths.f(f"read_{g}.jsonl")
-        errs, ok, per = [], set(), collections.defaultdict(list)
-        lines = open(rp, encoding="utf-8").read().splitlines() if os.path.exists(rp) else []
-        if not lines and carried != set(segs):          # nothing was read: report it, write nothing
-            print(f"no ledger: {rp}\n[{g}] segments={len(segs)} carried={len(carried)} errors=1")
-            total += 1
-            continue
-        for ln, line in enumerate(lines, 1):
+def _todo_last(paths: Paths, g: str) -> int | None:
+    """The last segment the Pair Reader of group g was given (None: its to-read list was empty)."""
+    todo = _load(os.path.join(paths.groups, f"read_{g}.json"))
+    idx = [int(r["text_index"]) for r in todo] if todo is not None else list(paths.group_src(g))
+    return max(idx, default=None)
+
+
+def read_ledger(path: str, last: int | None) -> tuple[list[tuple[int, dict]], str]:
+    """A reader's output: problem rows only, closed by {"end": <last text_index given>, "issues": <row count>}.
+    -> ([(line number, row)], why it is not a finished file, "" when it is). There is no row per clean
+    segment: readers stamped those by script, so they proved nothing (Homecoming)."""
+    if last is None:
+        return [], ""
+    if not os.path.exists(path):
+        return [], "no file"
+    rows, end = [], None
+    with open(path, encoding="utf-8") as fh:
+        for ln, line in enumerate(fh, 1):
             if not line.strip():
                 continue
             try:
                 r = json.loads(line)
             except ValueError as e:
-                errs.append(f"L{ln}: bad JSON ({e})")
-                continue
+                return rows, f"L{ln}: bad JSON ({e})"
+            if isinstance(r, dict) and "end" in r:
+                end = r
+            else:
+                rows.append((ln, r))
+    if end is None:
+        return rows, 'no end row {"end": ' + str(last) + ', "issues": N}: the read was not finished'
+    if str(end["end"]) != str(last):
+        return rows, f"end row says {end['end']}, the last segment is {last}"
+    if str(end.get("issues")) != str(len(rows)):
+        return rows, f"end row counts {end.get('issues')} issue(s), the file has {len(rows)}"
+    return rows, ""
+
+
+def _coverage(paths: Paths, groups: list[str]) -> int:
+    """Check each Pair Reader's read_X.jsonl (format: read_ledger). A problem row is
+    {"text_index", "kind": omission|addition|mistranslation, "note",
+     "source_quote" (verbatim in the source; omission, mistranslation),
+     "quote" (verbatim in the translation; addition, mistranslation)}.
+    Valid issues go to pairs_X.json for the Reviewer; coverage.json keeps the per-group tally, including
+    issue segments that findings_X.jsonl (once written) does not touch. Only a finished file marks its
+    segments as read (read_ok.json, so a later pass skips them). -> number of errors."""
+    cp = paths.f("coverage.json")
+    report = _load(cp, {})
+    total, done = 0, False
+    known = _read_ok(paths)
+    for g in groups:
+        segs = paths.group_src(g)
+        rp = paths.f(f"read_{g}.jsonl")
+        rows, unfinished = read_ledger(rp, _todo_last(paths, g))
+        if unfinished == "no file":                     # nothing was read: report it, write nothing
+            print(f"no ledger: {rp}\n[{g}] segments={len(segs)} errors=1")
+            total += 1
+            continue
+        errs, per = [unfinished] if unfinished else [], collections.defaultdict(list)
+        for ln, r in rows:
             seg = _seg(segs, r.get("text_index")) if isinstance(r, dict) else None
             if seg is None:
                 errs.append(f"L{ln}: unknown text_index")
                 continue
-            ti, v = int(r["text_index"]), r.get("verdict")
-            if v == "ok":
-                ok.add(ti)
-                continue
-            need = READ_KINDS.get(r.get("kind")) if v == "issue" else None
+            ti, need = int(r["text_index"]), READ_KINDS.get(r.get("kind"))
             if need is None:
-                errs.append(f"L{ln} [{ti}]: verdict must be ok, or issue with kind {'/'.join(READ_KINDS)}")
+                errs.append(f"L{ln} [{ti}]: kind must be {'/'.join(READ_KINDS)} (problems only, no ok rows)")
                 continue
             texts = {"source_quote": seg["source_text"], "quote": seg["translated_text"]}
             bad = [k for k in need if not isinstance(r.get(k), str) or not r[k].strip() or r[k] not in texts[k]]
@@ -653,36 +681,53 @@ def _coverage(paths: Paths, groups: list[str]) -> int:
                 errs.append(f"L{ln} [{ti}]: {r['kind']} needs a note and verbatim {', '.join(bad) or 'quotes'}")
                 continue
             per[ti].append({k: r[k] for k in ("kind", "source_quote", "quote", "note") if r.get(k)})
-        both = sorted(ok & set(per))
-        missing = sorted(set(segs) - ok - set(per) - carried)
-        for i in ok - set(per):
-            known[str(i)] = _fp(segs[i])
+        if not errs:
+            known.update({str(i): _fp(segs[i]) for i in segs if i not in per})
         for i in per:
             known.pop(str(i), None)
-        errs += [f"[{i}]: both ok and issue" for i in both]
-        if missing and lines:
-            errs.append(f"{len(missing)} segment(s) without a verdict: {missing[:20]}{' …' if len(missing) > 20 else ''}")
         write_json(paths.f(f"pairs_{g}.json"),
                    [{"text_index": i, "source_text": segs[i]["source_text"],
                      "translated_text": segs[i]["translated_text"], "issues": per[i]} for i in sorted(per)])
         fp = paths.f(f"findings_{g}.jsonl")
         touched = {str(f.get("text_index")) for f in read_jsonl(fp) if isinstance(f, dict)} if os.path.exists(fp) else None
-        row = {"segments": len(segs), "ok": len(ok - set(per)), "carried": len(carried - ok - set(per)),
-               "issue_segments": len(per),
-               "issues": sum(len(v) for v in per.values()), "missing": missing, "errors": len(errs)}
+        row = {"segments": len(segs), "finished": not unfinished, "issue_segments": len(per),
+               "issues": sum(len(v) for v in per.values()), "errors": len(errs)}
         if touched is not None:
             row["unanswered"] = [i for i in sorted(per) if str(i) not in touched]
         report[g] = row
         done = True
         total += len(errs)
         print("\n".join(errs) if errs else "OK")
-        print(f"[{g}] segments={row['segments']} ok={row['ok']} carried={row['carried']} issue_segments={row['issue_segments']} "
-              f"issues={row['issues']} missing={len(missing)} errors={len(errs)}"
+        print(f"[{g}] segments={row['segments']} issue_segments={row['issue_segments']} issues={row['issues']} errors={len(errs)}"
               + (f" unanswered={row['unanswered']}" if row.get("unanswered") else "") + f" -> pairs_{g}.json")
     if done:
         write_json(cp, report)
         write_json(os.path.join(paths.root, "read_ok.json"), known)
     return total
+
+
+def _missing_reads(paths: Paths, g: str) -> list[str]:
+    """Which of group g's two readers left no complete output: "blind" / "pair"."""
+    out = [] if os.path.exists(paths.f(f"flags_{g}.jsonl")) else ["blind"]
+    return out + (["pair"] if read_ledger(paths.f(f"read_{g}.jsonl"), _todo_last(paths, g))[1] else [])
+
+
+def artifacts(paths: Paths, groups: list[str]) -> dict[str, list[str]]:
+    """{group: roles whose output is absent or incomplete}, from the files alone. Group D (the Consistency
+    auditor) only owes findings_D.jsonl. An empty flags/findings file counts: the role found nothing."""
+    out = {}
+    for g in groups:
+        miss = [] if g == "D" else _missing_reads(paths, g)
+        if not os.path.exists(paths.f(f"findings_{g}.jsonl")):
+            miss.append("consistency" if g == "D" else "reviewer")
+        elif g != "D":
+            ch = _load(paths.f(f"challenge_{g}.jsonl"))       # None: the Challenger's bundle never ran
+            got = {v.get("id") for v in _load(paths.f(f"verdicts_{g}.jsonl"), []) if isinstance(v, dict)}
+            if ch is None or {f["id"] for f in ch} - got:
+                miss.append("challenger")
+        out[g] = miss
+        print(f"[{g}] " + ("OK" if not miss else "MISSING " + " ".join(miss)))
+    return out
 
 
 def load_verdicts(paths: Paths, g: str, findings) -> tuple[dict, bool]:
@@ -925,7 +970,8 @@ def _load(p, default=None):
         return json.load(fh)
 
 
-def bundle(paths: Paths, g: str, role: str, prompt: str | None = None, mode: str = "slim") -> dict:
+def bundle(paths: Paths, g: str, role: str, prompt: str | None = None, mode: str = "slim",
+           strict: bool = False) -> dict:
     """Everything one Reviewer / Challenger needs in one file, so it reads once and writes once
     (ENT pilot: Reviewers took 14.8 turns, Challengers 12, mostly Bash-python reads of a dozen files,
     each turn re-reading 56-100k of context). The mechanical steps that used to be separate Haiku
@@ -934,13 +980,19 @@ def bundle(paths: Paths, g: str, role: str, prompt: str | None = None, mode: str
                   and rules g when rules_g.json is missing
       challenger: pre (findings_g.jsonl -> findings_g.pre.jsonl) + segs --mode slim
     -> {"bundle": [paths], "warnings": [...], "chars": n, "tokens": [per part]}; bundle None = nothing to
-    challenge. Large groups are cut into parts of <= PART_TOKENS at segment boundaries (bundle_<role>_<g>.K.md)."""
+    challenge. `strict`: {"missing": [roles]} instead of a bundle when the stage before left no complete
+    output, so the caller re-runs that role rather than reviewing without it. Large groups are cut into parts of <= PART_TOKENS at segment boundaries (bundle_<role>_<g>.K.md)."""
     import contextlib
     import io
     warn: list[str] = []
     quiet = io.StringIO()
     rules = load_rules(paths)
     os.makedirs(paths.groups, exist_ok=True)
+    if strict:
+        miss = _missing_reads(paths, g) if role == "reviewer" else \
+            ([] if os.path.exists(paths.f(f"findings_{g}.jsonl")) else ["reviewer"])
+        if miss:
+            return {"bundle": None, "missing": miss, "warnings": [], "chars": 0}
     if role == "reviewer":
         if not os.path.exists(paths.f(f"rules_{g}.json")):
             with contextlib.redirect_stdout(quiet):
@@ -1481,7 +1533,8 @@ def import_findings(paths: Paths, src: str, group: str, source: str = "external"
         cat = r.get("category") if r.get("category") in ("A", "B", "C", "D") else ("A" if sev >= 2 else "C")
         out.append({"id": f"{group}-{n:03d}", "text_index": int(ti), "category": cat,
                     "severity": sev, "offending": off, "proposed": prop,
-                    "reason": r.get("reason") or r.get("issue") or "", "source": source})
+                    "reason": r.get("reason") or r.get("issue") or "", "source": source,
+                    **{k: r[k] for k in ("source_evidence", "latin_change") if r.get(k)}})
     os.makedirs(paths.dir, exist_ok=True)
     write_jsonl(paths.f(f"findings_{group}.jsonl"), out)
     print(f"imported {len(out)}/{len(rows)} finding(s) from {source} -> findings_{group}.jsonl"
@@ -1575,6 +1628,8 @@ def main(argv=None):
     bu.add_argument("--role", choices=ROLES, required=True)
     bu.add_argument("--prompt", help="role prompt (default <review root>/prompts/<role>.md; {N} -> group)")
     bu.add_argument("--mode", choices=MODES, default="slim", help="challenger: segs mode (default slim)")
+    bu.add_argument("--strict", action="store_true",
+                    help="refuse (MISSING <role>…, exit 1) when the stage before left no complete output")
     common(sub.add_parser("pre", help="mechanical gate -> findings_X.pre.jsonl + rejected_X.jsonl"), files="FINDINGS_JSONL")
     sg = sub.add_parser("segs", help="findings + segments the Challenger needs -> challenge_X.jsonl / segs_X.json")
     common(sg, files="FINDINGS_PRE_JSONL")
@@ -1592,9 +1647,10 @@ def main(argv=None):
     common(sub.add_parser("stats", help="per-stage yield (flags used, gate/Challenger rejects by tier) -> stats.md"), groups=True)
     common(sub.add_parser("blind", help="target-only copy of groups for the Blind Reader -> groups/blind_X.json"), groups=True)
     common(sub.add_parser("hints", help="validate Blind Reader flags -> hints_X.json for the Reviewer"), files="FLAGS_JSONL")
-    cv = sub.add_parser("coverage", help="Pair Reader ledger read_X.jsonl: every segment has a verdict -> pairs_X.json + coverage.json; exit 1 on gaps")
+    cv = sub.add_parser("coverage", help="Pair Reader's read_X.jsonl: finished, quotes verbatim -> pairs_X.json + coverage.json; exit 1 on errors")
     common(cv, groups=True)
-    cv.add_argument("--todo", action="store_true", help="instead: write groups/read_X.json, the segments still to read (not judged ok in their current wording)")
+    cv.add_argument("--todo", action="store_true", help="instead: write groups/read_X.json, the segments still to read in their current wording")
+    common(sub.add_parser("artifacts", help="does every stage's output exist and is it complete? exit 1 names what is missing"), groups=True)
     common(sub.add_parser("final", help="merge verdicts -> apply_X.json (A/B) + review_X.md (C/D)"), groups=True)
     m = sub.add_parser("merge", help="all groups' leftover C/D -> review_ALL.md")
     common(m, groups=True)
@@ -1649,6 +1705,8 @@ def main(argv=None):
             read_todo(paths, a.groups)
             return 0
         return 1 if coverage(paths, a.groups) else 0
+    if a.cmd == "artifacts":
+        return 1 if any(artifacts(paths, a.groups).values()) else 0
     rules = load_rules(paths, getattr(a, "locked", None))
     if a.cmd == "check":   # read-only: before anything below creates directories
         if a.file and len(a.groups) != 1:
@@ -1656,7 +1714,10 @@ def main(argv=None):
         fn = check_verdicts if a.verdicts else check_file
         return 1 if sum(len(fn(paths, rules, g, a.file)) for g in a.groups) else 0
     if a.cmd == "bundle":
-        r = bundle(paths, a.group, a.role, a.prompt, a.mode)
+        r = bundle(paths, a.group, a.role, a.prompt, a.mode, a.strict)
+        if r.get("missing"):
+            print(f"MISSING {' '.join(r['missing'])}  [{a.group}]: no complete output from the stage before; nothing written")
+            return 1
         for w in r["warnings"]:
             print("WARN", w)
         print("BUNDLE " + " ".join(r["bundle"]) + f"  ({len(r['bundle'])} file(s), ~{sum(r['tokens'])} tokens: Read them all in one turn)"
