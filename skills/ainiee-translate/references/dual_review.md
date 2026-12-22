@@ -31,7 +31,7 @@ D neg-collect $C --side opus G
 D finish $C G                              # → verdicts_gN.dual.jsonl；仍 open 且没到 --max-rounds（默认 4）会拒绝
 ```
 
-之后照常 `R final $C G D`：有 `verdicts_gN.dual.jsonl` 的组以它为准，**双方一致的 C/D 也直接写回**（不再进过目表）；`latin_change` 的 A 类仍转人工。写回用 `batch apply … --source dual`——`dual` 是受保护来源，之后的单方审校不能把它改回去。
+之后照常 `R final $C G D`：有 `verdicts_gN.dual.jsonl` 的组以它为准，**双方一致的 C/D 也直接写回**（不再进过目表）；`latin_change` 的 A 类仍转人工。`merge` 之后没有 `finish` 成功的组，`final` 会拒绝，不会拿 Opus 单方的 verdicts 顶替；放弃双判就删掉 `dual/state_gN.json`。写回用 `batch apply … --source dual`——`dual` 是受保护来源，之后的单方审校不能把它改回去。
 
 - **模型**：`--model` 每本书开审前查清当时的旗舰型号再填；不填用 Codex 自己配置的默认模型。`run-codex` 的可写目录是 `dual/` 的上一层，结论能写到 `review/`。
 - **Codex 提的 findings**（`review import --source codex`）：只跑 Opus Challenger，`D merge $C --proposer codex G` 把 finding 本身记为 Codex 的 accept，分歧照样进协商。

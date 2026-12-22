@@ -202,14 +202,20 @@ review/
 
 闸门顺序（`review pre` 逐条）：必填字段 → 字段类型（`id` 字符串/整数，`offending`/`proposed` 字符串，否则 `bad_type`）→
 类别 ∈ A–D → `severity` 缺省或整数 1/2/3（否则 `bad_severity`）→ `offending` 恰好一次 → 红线/定稿/禁字 →
+改法已在原文里（`already_there`）或会在《》里再套《》（`nested_title`）→
 `<i>/<b>` 成对且不交叉（`audit.lint_pair`）→ 不新增 `soft_block` 软问题 → 拉丁 token 多重集不变（除 A+`latin_change` → 转人工）。
 跨条目两条：同一文件里重复的 `id`，后出现的拒 `duplicate_id`（否则 `final` 按 id 取数时会悄悄丢一条）；
 `flags` 只保留 `flags_X.jsonl` 里存在、且 `text_index` 与该 finding **同段**的 flag，其余清掉并记在 `_flags_dropped`
 （没有 flags 文件就全清）——`segs --mode slim/tier` 靠 `flags` 决定谁免复核，引用别段或不存在的 flag 不能算佐证。
 组名取文件名里 `findings_` 之后的整段（`findings_codex-1.jsonl` → `codex-1`），可带 `-`/`_`。
-`review final`：reject / 非法 verdict 丢弃；amend 用 `amended` 重过闸门；同一段多条按顺序叠加到同一份文本再查一次标记。
+`review final`：reject / 非法 verdict 丢弃；amend 用 `amended` 重过闸门；同一段多条按顺序叠加到同一份文本再查一次标记，叠不上的打印出来并记 `apply_conflict:<原因>`。
+`apply_X.json` 给整段译文，逐条改法在 `apply_X.meta.json`（`_patches`），两个文件要放在一起：`batch apply` 按条重放，
+所以几个组（如 gN 与 D）改到同一段时，一次写回或分几次写回都会叠加，不会互相覆盖。叠不上的逐条列为 rejected、退出码 1：
+`patch_not_found`（原文片段已不在）、`patch_ambiguous(n)`（出现多次）、`nested_title`；改法已在文中的列为 `unchanged … already_there`，不算错。
+重跑已写回过的文件会把写过的条目报成 `patch_not_found`，文本不变。手改过 `apply_X.json` 某段的整段译文，该段就按整段写；它若与别的文件撞段则整批拒收。
 从没送审的组（无 `challenge_X` / `verdicts_X` / `verdicts_X.auto` 文件，如 D）全部进过目表，**一条也不自动写回**；
 送审了但 `verdicts_X.jsonl` 没落地 → 送审条目按 `challenger:no_verdict` 拒收（打 WARNING），verdicts 到了再跑 `final`。
+有 `dual/state_X.json` 而没有 `verdicts_X.dual.jsonl`（协商没做完）→ `final` / `merge` / `pick` 直接报错退出，不会退回单方 verdicts。
 `pick` 在当前 cache 文本上对每条重跑整套闸门（`check()`）。
 
 **铁律**：subagent 只写 `$REV/` 下自己的文件，不碰 `cache.json`、不跑 `ainiee_translate` 任何写命令。

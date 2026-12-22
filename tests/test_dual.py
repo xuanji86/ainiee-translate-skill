@@ -182,3 +182,16 @@ def test_codex_reads_the_final_text_then_negotiates(tmp_path, make_project):
     assert review.main(["bundle", cache, "cx", "--role", "challenger", "--strict"]) == 0
     review.write_jsonl(paths.f("verdicts_cx.jsonl"), [{"id": "cx-001", "verdict": "accept", "reason": "ok"}])
     assert dual.merge(paths, ["cx"], proposer="codex") == {"agreed": 1, "open": 0, "missing": 0}
+
+
+def test_final_refuses_a_group_whose_negotiation_never_finished(tmp_path, make_project):
+    cache, paths, rules = _setup(tmp_path, make_project, FINDINGS[:2],
+                                 opus=[_v(1, "accept"), _v(2, "accept")], codex=[_v(1, "accept"), _v(2, "reject")])
+    dual.merge(paths, ["g1"])
+    with pytest.raises(SystemExit, match="still open"):
+        dual.finish(paths, ["g1"])
+    with pytest.raises(SystemExit, match=r"g1.*dual finish"):          # not Opus's verdicts on their own
+        review.final(paths, rules, ["g1"])
+    assert not os.path.exists(paths.f("apply_g1.json"))
+    dual.finish(paths, ["g1"], force=True)
+    assert review.final(paths, rules, ["g1"])[0]["apply_segments"] == 1

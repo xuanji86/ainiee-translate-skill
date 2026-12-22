@@ -281,7 +281,9 @@ def check(f: dict, seg: dict | None, rules: Rules) -> tuple[bool, str, str | Non
     h_off, h_prop = len(HAN.findall(off)), len(HAN.findall(prop))
     if h_off >= REWRITE_MIN and not (REWRITE_RATIO[0] <= h_prop / h_off <= REWRITE_RATIO[1]):
         return False, f"rewrite_length({h_prop}/{h_off})", None, []
-    new = old.replace(off, prop, 1)
+    new, why = cache_io.replace_once(old, off, prop)     # already_there / nested_title
+    if why:
+        return False, why, None, []
     hard, soft_new = audit.lint_pair(src, new, int(f["text_index"]) in rules.tag_exc)
     if hard:
         return False, "tag:" + ",".join(hard), None, []
@@ -739,6 +741,10 @@ def load_verdicts(paths: Paths, g: str, findings) -> tuple[dict, bool]:
     dp = paths.f(f"verdicts_{g}.dual.jsonl")
     if os.path.exists(dp):   # Opus + Codex agreed (dual.finish): this replaces every other verdict
         return {v["id"]: v for v in read_jsonl(dp)}, True
+    if os.path.exists(sp := paths.f(f"dual/state_{g}.json")):   # never fall back to one side's verdicts
+        raise SystemExit(f"[{g}] {sp} exists but {os.path.basename(dp)} does not: the dual negotiation is not "
+                         "finished. Negotiate the open items, then run `dual finish` (--force tie-breaks what is "
+                         "still open); to judge this group without Codex, delete the state file")
     vp, autop, cp = (paths.f(f"verdicts_{g}.jsonl"), paths.f(f"verdicts_{g}.auto.jsonl"),
                      paths.f(f"challenge_{g}.jsonl"))
     if not any(os.path.exists(p) for p in (vp, autop, cp)):
@@ -839,12 +845,13 @@ def final(paths: Paths, rules: Rules, groups: list[str]) -> list[dict]:
             manual = [f for f in fs if f not in auto]
             kept = []
             for f in auto:   # several findings on one segment: apply in sequence on the same text
-                if text.count(f["offending"]) == 1:
-                    text = text.replace(f["offending"], f["proposed"], 1)
+                text, why = cache_io.replace_once(text, f["offending"], f["proposed"])
+                if why in ("", "already_there"):
                     kept.append(f)
                 else:
-                    f["_reject"] = "apply_conflict"
+                    f["_reject"] = f"apply_conflict:{why}"
                     rej.append(f)
+                    print(f"[{g}] {f['id']} not applied, #{idx} changed under it: {why} {f['offending']!r}")
             if kept:
                 hard, _ = audit.lint_pair(seg["source_text"], text, idx in rules.tag_exc)
                 if hard:
@@ -852,7 +859,8 @@ def final(paths: Paths, rules: Rules, groups: list[str]) -> list[dict]:
                         f["_reject"] = "combined_tag"
                         rej.append(f)
                 else:
-                    apply_rows.append({"text_index": idx, "polished_text": text, "_findings": [f["id"] for f in kept]})
+                    apply_rows.append({"text_index": idx, "polished_text": text, "_findings": [f["id"] for f in kept],
+                                       "_patches": [[f["offending"], f["proposed"]] for f in kept]})
             review_rows.extend(manual)
         apply_rows.sort(key=lambda r: r["text_index"])
         review_rows.sort(key=lambda r: (-int(r.get("severity") or 0), int(r["text_index"])))
@@ -1288,13 +1296,14 @@ def pick(paths: Paths, rules: Rules, ids: list[str], groups: list[str], out: str
                 skipped.append((f["id"], why))
                 continue
             text = new
-            applied.append(f["id"])
+            applied.append(f)
         if applied:
             hard, _ = audit.lint_pair(it.source_text or "", text, idx in rules.tag_exc)
             if hard:
                 skipped.append((idx, "tag:" + ",".join(hard)))
                 continue
-            rows.append({"text_index": idx, "polished_text": text, "_findings": applied})
+            rows.append({"text_index": idx, "polished_text": text, "_findings": [f["id"] for f in applied],
+                         "_patches": [[f["offending"], f["proposed"]] for f in applied]})
     rows.sort(key=lambda r: r["text_index"])
     out = out or paths.f("apply_pick.json")
     write_json(out, [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows])

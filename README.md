@@ -5,7 +5,7 @@
 **Agent 原生的长篇翻译管线** —— 让编码 agent 本身当翻译引擎，端到端译完一本书。
 
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/version-1.25.0-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
+[![Version](https://img.shields.io/badge/version-1.25.1-green.svg)](https://github.com/xuanji86/ainiee-translate-skill/releases)
 [![Python](https://img.shields.io/badge/python-%E2%89%A53.12-blue.svg)](pyproject.toml)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-plugin-8A2BE2.svg)](https://claude.com/claude-code)
 [![Codex](https://img.shields.io/badge/Codex-compatible-333.svg)](skills/ainiee-translate/references/codex-tools.md)
@@ -179,7 +179,7 @@ work/review/               # 对抗性审核：config.json、EXAMPLES.md、group
 **项目状态与留痕**（所有阶段共读）：
 
 - `decisions.json`（`state` 命令维护）：`settled` 已定口径、`errata` 原文笔误、`tag_exceptions` 段级标记例外、`lint` 本书规则；`state card` 出一张规则卡，`batch bundle` 与 `review rules` 自动带上。
-- `batch apply` 是唯一的修正写回入口：保住每段状态，可只给 `patches`；`--source` 记进 `provenance.jsonl`。来源为 `dual` / `codex` / `user` / `editor` 的修正受保护——之后的审核提议若要把删掉的说法改回去，闸门以 `E_reverts_fix` 拒收；`polish write`、`batch write` 和不带受保护来源的 `batch apply` 同样拒收（`reverts_fix`）。`batch write` 只写未译段，已译段的修正走 `batch apply`。
+- `batch apply` 是唯一的修正写回入口：保住每段状态，可只给 `patches`；多个文件改到同一段时，`patches` 和 `review final` / `pick` 出的 apply 文件按顺序叠加，叠不上的逐条报出，手写的整段译文撞段则拒收；`--source` 记进 `provenance.jsonl`。来源为 `dual` / `codex` / `user` / `editor` 的修正受保护——之后的审核提议若要把删掉的说法改回去，闸门以 `E_reverts_fix` 拒收；`polish write`、`batch write` 和不带受保护来源的 `batch apply` 同样拒收（`reverts_fix`）。`batch write` 只写未译段，已译段的修正走 `batch apply`。
 - 复审只看改过的段：`batch split --changed-since <审前快照>` / `cache dump --changed-since`。
 
 ## 命令
@@ -226,7 +226,7 @@ prompt      --config C [--out F] [--translate-system] [--polish]
 batch       read <cache> [--size N]  |  read-translated <cache> [--size N]
             split <cache> [--target 300] [--out-dir D] [--context N] [--stage translate|polish|review]
                   [--range A-B] [--prefix P] [--changed-since OLD_CACHE]
-            bundle <cache> SRC_JSON… [--stage …] [--locked L] [--include MD…] [--out-dir D]
+            bundle <cache> SRC_JSON… [--stage …] [--locked L] [--include MD…]… [--out-dir D]
             validate <src.json> <trans.json|jsonl> [--cache C] [--allow-tag-mismatch]
             write <cache> FILES… [--overwrite] [--force] [--allow-tag-mismatch]
             apply <cache> FILES… [--source S] [--reason R] [--force] [--allow-tag-mismatch]
